@@ -197,6 +197,7 @@
     <ClCompile Include="engine\renderer\ParticleSystem.cpp" />
     <ClCompile Include="engine\renderer\PostProcess.cpp" />
     <ClCompile Include="engine\renderer\Renderer.cpp" />
+    <ClCompile Include="engine\renderer\RenderStats.cpp" />
     <ClCompile Include="engine\renderer\ShaderLibrary.cpp" />
     <ClCompile Include="engine\renderer\ShaderProgram.cpp" />
     <ClCompile Include="engine\renderer\SpriteSystem.cpp" />
@@ -244,6 +245,7 @@
     <ClInclude Include="engine\renderer\ParticleSystem.h" />
     <ClInclude Include="engine\renderer\PostProcess.h" />
     <ClInclude Include="engine\renderer\Renderer.h" />
+    <ClInclude Include="engine\renderer\RenderStats.h" />
     <ClInclude Include="engine\renderer\ShaderLibrary.h" />
     <ClInclude Include="engine\renderer\ShaderProgram.h" />
     <ClInclude Include="engine\renderer\SpriteSystem.h" />

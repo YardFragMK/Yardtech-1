@@ -3,6 +3,7 @@
 #include "renderer/ShaderLibrary.h"
 #include "renderer/ShaderProgram.h"
 #include "renderer/DynamicLights.h"
+#include "renderer/RenderStats.h"
 #include <fstream>
 #include <sstream>
 #include <cctype>
@@ -540,6 +541,9 @@ namespace {
 
     // Yuzeyin koselerini ucgen yelpazesi olarak gonderir.
     void EmitFaceGeometry(const BSPRenderFace& rf, bool withLightmapCoords) {
+        RenderStats::FrameCounters& stats = RenderStats::Counters();
+        stats.drawCalls++;                                              // yuz basina bir glBegin/glEnd cifti
+        stats.triangles += static_cast<int>(rf.positions.size()) - 2;   // n kose -> n-2 ucgen
         glBegin(GL_TRIANGLE_FAN); // GL_POLYGON yerine GL_TRIANGLE_FAN
         for (size_t i = 0; i < rf.positions.size(); i++) {
             if (glMultiTexCoord2f_) {
@@ -560,6 +564,9 @@ namespace {
         if (rf.positions.size() < 3) return;
         if (rf.isSky) return;
 
+        RenderStats::FrameCounters& stats = RenderStats::Counters();
+        stats.faces++;
+
         // Dinamik isik: yalnizca bir isigin ulastigi yuzeyler shader ile cizilir,
         // digerleri eskisi gibi FFP ile (gorunum ayni, maliyet yok).
         const bool useShader = (state.shader != nullptr) && FaceTouchedByLights(rf, state);
@@ -567,6 +574,7 @@ namespace {
             if (useShader) state.shader->Bind();
             else ShaderProgram::Unbind();
             state.shaderBound = useShader;
+            stats.shaderSwitches++;
         }
 
         bool hasLightmap = (rf.glTexture != 0 && rf.glLightmap != 0 && glActiveTexture_ && glMultiTexCoord2f_);
@@ -576,6 +584,7 @@ namespace {
             if (hasLightmap) {
                 glEnable(GL_TEXTURE_2D);
                 glBindTexture(GL_TEXTURE_2D, rf.glLightmap);
+                stats.textureBinds++;
                 glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_COMBINE);
                 glTexEnvi(GL_TEXTURE_ENV, GL_COMBINE_RGB, GL_MODULATE);
                 glTexEnvi(GL_TEXTURE_ENV, GL_SOURCE0_RGB, GL_PREVIOUS);
@@ -591,6 +600,7 @@ namespace {
         if (rf.glTexture != 0) {
             glEnable(GL_TEXTURE_2D);
             glBindTexture(GL_TEXTURE_2D, rf.glTexture);
+            stats.textureBinds++;
             glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
         }
         else {
@@ -676,6 +686,8 @@ namespace {
             }
 
             glBindTexture(GL_TEXTURE_2D, rf->glTexture);
+            RenderStats::Counters().textureBinds++;
+            RenderStats::Counters().liquidFaces++;
             EmitFaceGeometry(*rf, false);
         }
 
@@ -700,9 +712,11 @@ void BSPMapRenderer::RenderWorld() const {
     BeginOpaquePass(state, true);
 
     std::vector<const BSPRenderFace*> liquids;
+    RenderStats::Counters().cellsTotal += static_cast<int>(m_worldCells.size());
 
     glEnable(GL_TEXTURE_2D);
     for (const auto& cell : m_worldCells) {
+        RenderStats::Counters().cellsVisible++;   // gorus hacmi kirpmasi yok: hepsi cizilir
         for (const auto& rf : cell.faces) {
             if (rf.liquid != FaceLiquid::None) liquids.push_back(&rf);
             else DrawOpaqueFace(rf, state);
@@ -721,10 +735,12 @@ void BSPMapRenderer::RenderWorld(const Frustum& frustum) const {
     BeginOpaquePass(state, true);
 
     std::vector<const BSPRenderFace*> liquids;
+    RenderStats::Counters().cellsTotal += static_cast<int>(m_worldCells.size());
 
     glEnable(GL_TEXTURE_2D);
     for (const auto& cell : m_worldCells) {
         if (!frustum.IntersectsAABB(glm::dvec3(cell.mins), glm::dvec3(cell.maxs))) continue;
+        RenderStats::Counters().cellsVisible++;
 
         for (const auto& rf : cell.faces) {
             if (rf.liquid != FaceLiquid::None) liquids.push_back(&rf);
@@ -814,6 +830,7 @@ void BSPMapRenderer::RenderBrushEntities(const std::vector<Entity>& entities, co
         glm::vec3 worldMaxs = m_modelAABBMaxs[modelIndex] + origin;
 
         if (!frustum.IntersectsAABB(glm::dvec3(worldMins), glm::dvec3(worldMaxs))) continue;
+        RenderStats::Counters().brushModelsDrawn++;
 
         glPushMatrix();
         glTranslated(static_cast<double>(origin.x), static_cast<double>(origin.y), static_cast<double>(origin.z));

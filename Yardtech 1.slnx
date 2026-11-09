@@ -3,6 +3,7 @@
     <Platform Name="x64" />
     <Platform Name="x86" />
   </Configurations>
+  <Project Path="tools/ylv_selftest/ylv_selftest.vcxproj" Id="a79ca48c-3cc2-4d42-92eb-28beab44b991" />
   <Project Path="Y1-Shared/Y1-Shared.vcxproj" Id="da8ca0d0-19c1-4cf7-8d98-18db9192c376" />
   <Project Path="Yardtech 1.vcxproj" Id="a0dffa10-b809-49f1-8af3-62bbe341033d" />
   <Project Path="ycilentdll/ycilentdll.vcxproj" Id="20aa7535-f562-4d88-80ab-2b03d3fa0d77" />

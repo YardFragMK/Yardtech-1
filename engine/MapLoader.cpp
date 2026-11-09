@@ -3,6 +3,16 @@
 #include "BSPMapRenderer.h"
 #include "Logger.h"
 #include "Skybox.h"
+#include "renderer/RenderStats.h"
+#include <SDL.h>
+
+namespace {
+    // Bir yuklemenin ne kadar surdugunu milisaniye olarak verir.
+    double MillisecondsSince(uint64_t startCounter) {
+        const uint64_t now = SDL_GetPerformanceCounter();
+        return static_cast<double>(now - startCounter) * 1000.0 / static_cast<double>(SDL_GetPerformanceFrequency());
+    }
+}
 
 bool LoadMap(const std::string& bspPath) {
     std::string fullPath = "nvs1/map/" + bspPath + ".bsp";
@@ -26,15 +36,21 @@ bool LoadMapFromMemory(const std::vector<uint8_t>& bspData, const std::string& m
         return false;
     }
 
+    const uint64_t collisionStart = SDL_GetPerformanceCounter();
     if (!g_Map.LoadFromMemory(bspData)) {
         Logger::error("BSP yuklenemedi (collision memory): " + mapName);
         return false;
     }
+    const double collisionMs = MillisecondsSince(collisionStart);
+
+    const uint64_t renderStart = SDL_GetPerformanceCounter();
     if (!g_MapRenderer.LoadFromMemory(bspData)) {
         Logger::error("BSP yuklenemedi (render memory): " + mapName);
         return false;
     }
+    const double renderMs = MillisecondsSince(renderStart);
 
     g_Skybox.Load(g_Map.GetSkyName());
+    RenderStats::RecordLoadTimes(mapName, collisionMs, renderMs);
     return true;
 }

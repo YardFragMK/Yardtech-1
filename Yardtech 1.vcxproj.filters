@@ -180,6 +180,9 @@
     <ClCompile Include="engine\effects\FxFog.cpp">
       <Filter>Source Files\engine src</Filter>
     </ClCompile>
+    <ClCompile Include="engine\renderer\RenderStats.cpp">
+      <Filter>Source Files\engine src</Filter>
+    </ClCompile>
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="engine\console\Console.h">
@@ -321,6 +324,9 @@
       <Filter>Header Files\engine src</Filter>
     </ClInclude>
     <ClInclude Include="engine\SoundSystem.h">
+      <Filter>Header Files\engine src</Filter>
+    </ClInclude>
+    <ClInclude Include="engine\renderer\RenderStats.h">
       <Filter>Header Files\engine src</Filter>
     </ClInclude>
   </ItemGroup>

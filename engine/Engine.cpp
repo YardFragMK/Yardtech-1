@@ -32,12 +32,13 @@
 #include"BSPMapRenderer.h"
 #include"ServerMenu.h"
 #include"UIWindow.h"
-#include "ModuleLoader.h"
-#include "Level.h"
-#include "LocalGame.h"
-#include "EntityRenderer.h"
+#include"ModuleLoader.h"
+#include"Level.h"
+#include"LocalGame.h"
+#include"EntityRenderer.h"
 #include"yg_ygui.h"
 #include"renderer/DynamicLights.h"
+#include"renderer/RenderStats.h"
 
 Renderer renderer;
 BSPMap g_Map;
@@ -148,6 +149,7 @@ bool Engine::initSystems(int argc, char* argv[]) {
 		return false;
 	}
 	Logger::info("Renderer initialize edildi.");
+	RenderStats::RegisterCommands();
 
 	//=========================================================
 	// YGUI (arayuz kutuphanesi)
@@ -357,6 +359,8 @@ void Engine::gameLoop() {
 
 
 void Engine::RenderFrame(float alpha, float deltaTime) {
+	RenderStats::BeginFrame();
+
 	// Kamera client.dll'indir; MenuLive'da yalnizca bakis acilari menu
 	// kamerasindan gelir.
 	ViewSetup view;
@@ -376,11 +380,13 @@ void Engine::RenderFrame(float alpha, float deltaTime) {
 			renderer.GetProjectionMatrix() * renderer.GetViewMatrix()
 		);
 
-		// Mermi isiklari: sunucudan gelen entity'lerden her karede yeniden uretilir.
 		DynamicLights::Clear();
 		DynamicLights::CollectFromEntities(LocalGame_GetEntities());
+		RenderStats::WorldPassBegin();
 		g_MapRenderer.RenderWorld(frustum);
 		g_MapRenderer.RenderBrushEntities(g_Map.GetEntities(), frustum);
+		RenderStats::WorldPassEnd();
+
 		EntityRenderer_Render(LocalGame_GetEntities());
 
 		if (IBaseClientDLL* client = GetClientDLL()) {
@@ -420,6 +426,7 @@ void Engine::RenderFrame(float alpha, float deltaTime) {
 	Console::Render(windowWidth, windowHeight);
 
 	SDL_GL_SwapWindow(window1.getWindow());
+	RenderStats::EndFrame(deltaTime);
 }
 
 void Engine::windowsError(const std::wstring& message, const std::wstring& title) {
