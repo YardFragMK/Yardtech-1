@@ -90,6 +90,9 @@
     <ClInclude Include="YLVFile.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="ICollisionWorld.h">
+      <Filter>Header Files\interface</Filter>
+    </ClInclude>
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="BSPMap.cpp">

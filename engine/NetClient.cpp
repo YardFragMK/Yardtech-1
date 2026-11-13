@@ -1,7 +1,7 @@
 #include "NetClient.h"
 #include <enet/enet.h>
 #include <NetProtocol.h>
-#include <BSPMap.h>
+#include "World.h"
 #include <cstring>
 #include <deque>
 #include "console/Console.h"
@@ -116,7 +116,7 @@ void NetClient::Update(float gravity, float jumpforce) {
 
                     PlayerPhysicsState replayState = statePacket.state;
                     for (const auto& pending : s_pendingInputs) {
-                        SimulatePlayerPhysics(replayState, pending.cmd, g_Map,
+                        SimulatePlayerPhysics(replayState, pending.cmd, World(),
                             pending.deltaTime, gravity, jumpforce);
                     }
 

@@ -38,6 +38,7 @@
 #include"EntityRenderer.h"
 #include"yg_ygui.h"
 #include"renderer/DynamicLights.h"
+#include "World.h"
 #include"renderer/RenderStats.h"
 
 Renderer renderer;
@@ -382,9 +383,11 @@ void Engine::RenderFrame(float alpha, float deltaTime) {
 
 		DynamicLights::Clear();
 		DynamicLights::CollectFromEntities(LocalGame_GetEntities());
+
+		// Olculen kisim: dunya yuzeyleri + brush entity'ler (entity ve efektler haric).
 		RenderStats::WorldPassBegin();
-		g_MapRenderer.RenderWorld(frustum);
-		g_MapRenderer.RenderBrushEntities(g_Map.GetEntities(), frustum);
+		MapRenderer().RenderWorld(frustum);
+		MapRenderer().RenderBrushEntities(World().GetEntities(), frustum);
 		RenderStats::WorldPassEnd();
 
 		EntityRenderer_Render(LocalGame_GetEntities());

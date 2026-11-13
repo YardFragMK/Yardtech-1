@@ -1,43 +1,48 @@
 #include "PlayerMovement.h"
 #include "iworldquery.h"
-#include "BSPMap.h"
+#include "ICollisionWorld.h"
 
 namespace {
-    // BSPMap'i IWorldQuery arayuzune uyarlayan, yalnizca fizik icin yeterli
-    // bir sarmalayici. Entity ve harita adi sorgulari bu yolda kullanilmaz.
-    class BSPMapQueryAdapter : public IWorldQuery {
+    // ICollisionWorld'u IWorldQuery arayuzune uyarlayan, yalnizca fizik icin yeterli bir
+    // sarmalayici. Entity ve harita adi sorgulari bu yolda kullanilmaz. Hangi harita bicimi
+    // (BSP30, YLV) oldugunu bilmez; bu yuzden bu dosya BSPMap kodunu link etmez.
+    class CollisionWorldQueryAdapter : public IWorldQuery {
     public:
-        explicit BSPMapQueryAdapter(const BSPMap& map) : m_map(map) {}
+        explicit CollisionWorldQueryAdapter(const ICollisionWorld& world) : m_world(world) {}
 
         bool IsLoaded() const override { return true; }
         const char* GetMapName() const override { return ""; }
 
         TraceResult TraceLine(const glm::vec3& start, const glm::vec3& end, int hullIndex) const override {
-            return m_map.TraceLine(start, end, hullIndex);
+            return m_world.TraceLine(start, end, hullIndex);
         }
         glm::vec3 SlideMove(const glm::vec3& start, const glm::vec3& end, int hullIndex) const override {
-            return m_map.SlideMove(start, end, hullIndex);
+            return m_world.SlideMove(start, end, hullIndex);
         }
         bool IsPointSolid(const glm::vec3& position, int hullIndex) const override {
-            return m_map.IsPointSolid(position, hullIndex);
+            return m_world.IsPointSolid(position, hullIndex);
         }
 
         int GetEntityCount() const override { return 0; }
         const char* GetEntityKeyValue(int, const char*) const override { return nullptr; }
 
+        bool GetBrushModelBounds(int modelIndex, glm::vec3* outMins, glm::vec3* outMaxs) const override {
+            return m_world.GetModelBounds(modelIndex, outMins, outMaxs);
+        }
+
     private:
-        const BSPMap& m_map;
+        const ICollisionWorld& m_world;
     };
 }
 
 PlayerPhysicsEvents SimulatePlayerPhysics(
     PlayerPhysicsState& state,
     const PlayerInputCommand& input,
-    BSPMap& map,
+    const ICollisionWorld& world,
     float deltaTime,
     float gravity,
     float jumpforce)
 {
-    BSPMapQueryAdapter adapter(map);
+    CollisionWorldQueryAdapter adapter(world);
     return SimulatePlayerPhysics(state, input, adapter, deltaTime, gravity, jumpforce);
 }

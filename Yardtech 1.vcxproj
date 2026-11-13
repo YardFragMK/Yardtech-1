@@ -210,6 +210,7 @@
     <ClCompile Include="engine\WeaponEffects.cpp" />
     <ClCompile Include="engine\WeaponModels.cpp" />
     <ClCompile Include="engine\Window.cpp" />
+    <ClCompile Include="engine\World.cpp" />
     <ClCompile Include="engine\YguiBridge.cpp" />
     <ClCompile Include="extern\glad\src\glad.c" />
     <ClCompile Include="game\src\GLBModel.cpp" />
@@ -231,6 +232,7 @@
     <ClInclude Include="engine\GameState.h" />
     <ClInclude Include="engine\GLExtensions.h" />
     <ClInclude Include="engine\HUD.h" />
+    <ClInclude Include="engine\IMapRenderer.h" />
     <ClInclude Include="engine\InputBridge.h" />
     <ClInclude Include="engine\KeyInput.h" />
     <ClInclude Include="engine\Level.h" />
@@ -258,6 +260,7 @@
     <ClInclude Include="engine\WeaponEffects.h" />
     <ClInclude Include="engine\WeaponModels.h" />
     <ClInclude Include="engine\Window.h" />
+    <ClInclude Include="engine\World.h" />
     <ClInclude Include="engine\YguiBridge.h" />
     <ClInclude Include="game\src\e_ItemBase.h" />
     <ClInclude Include="game\src\e_PolyBase.h" />

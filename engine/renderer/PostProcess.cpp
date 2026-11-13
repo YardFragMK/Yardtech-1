@@ -4,6 +4,7 @@
 #include "../GLExtensions.h"
 #include "../ConVarRegistry.h"
 #include "../Level.h"
+#include "../World.h"
 #include "../console/Console.h"
 #include "../SoundSystem.h"
 #include "BSPMap.h"
@@ -86,7 +87,7 @@ void PostProcess::RefreshBlackHoles() {
     m_blackHoles.clear();
     if (level.empty()) return;
 
-    for (const Entity& entity : g_Map.GetEntities()) {
+    for (const Entity& entity : World().GetEntities()) {
         if (!entity.Is("fx_blackhole")) continue;
         if (m_blackHoles.size() >= MAX_MAP_HOLES) break;
 
@@ -119,7 +120,7 @@ int PostProcess::BuildHoleUniforms(const glm::dmat4& view, const glm::dmat4& pro
         // Gorus hatti engelliyse (duvar arkasi) delik yumusakca kaybolur.
         float target = 0.0f;
         if (clip.w > 1.0 && clip.w < 8000.0) {
-            const TraceResult trace = g_Map.TraceLine(viewSetup.origin, hole.position, 1);
+            const TraceResult trace = World().TraceLine(viewSetup.origin, hole.position, 1);
             target = (trace.fraction >= 1.0f) ? 1.0f : 0.0f;
         }
         hole.fade += (target - hole.fade) * MinF(1.0f, deltaTime * 5.0f);
@@ -210,7 +211,7 @@ void PostProcess::Apply(const glm::dmat4& view, const glm::dmat4& projection, co
     const float manualUnderwater = (m_underwaterCvar != nullptr) ? ClampF(*m_underwaterCvar, 0.0f, 1.0f) : 0.0f;
 
     // Oyuncunun gozu bir sivinin icinde mi? (worldspawn yaprak icerigi)
-    const int liquid = g_Map.GetLiquidAt(viewSetup.origin);
+    const int liquid = World().GetLiquidAt(viewSetup.origin);
     if (liquid != LIQUID_NONE) m_liquidKind = liquid;
     m_underwaterTarget = m_underwaterExternal || (liquid != LIQUID_NONE);
     SoundSystem_SetUnderwater(m_underwaterTarget);   // gozun sivi icinde olmasi sesi de boguklastirir

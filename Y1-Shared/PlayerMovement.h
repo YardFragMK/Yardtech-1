@@ -4,7 +4,7 @@
 
 // Ileri bildirimler: bu dosyanin harita siniflarina header seviyesinde
 // bagimli olmasina gerek yok, sadece referans gecirilecek.
-class BSPMap;
+class ICollisionWorld;
 class IWorldQuery;
 
 // Bir oyuncunun fizik simulasyonu icin gereken tum durumu tasir. Ne client'a
@@ -79,7 +79,7 @@ PlayerPhysicsEvents SimulatePlayerPhysics(
 PlayerPhysicsEvents SimulatePlayerPhysics(
     PlayerPhysicsState& state,
     const PlayerInputCommand& input,
-    BSPMap& map,
+    const ICollisionWorld& world,
     float deltaTime,
     float gravity,
     float jumpforce

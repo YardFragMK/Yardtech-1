@@ -6,7 +6,7 @@
 #include "Level.h"
 #include "GameState.h"
 #include "NetClient.h"
-#include "BSPMap.h"
+#include "World.h"
 #include "Settings.h"
 #include "ServerMenu.h"
 #include "console/Console.h"
@@ -25,20 +25,20 @@ public:
     const char* GetMapName() const override { return GetCurrentLevelName().c_str(); }
 
     TraceResult TraceLine(const glm::vec3& start, const glm::vec3& end, int hullIndex) const override {
-        return g_Map.TraceLine(start, end, hullIndex);
+        return World().TraceLine(start, end, hullIndex);
     }
     glm::vec3 SlideMove(const glm::vec3& start, const glm::vec3& end, int hullIndex) const override {
-        return g_Map.SlideMove(start, end, hullIndex);
+        return World().SlideMove(start, end, hullIndex);
     }
     bool IsPointSolid(const glm::vec3& position, int hullIndex) const override {
-        return g_Map.IsPointSolid(position, hullIndex);
+        return World().IsPointSolid(position, hullIndex);
     }
 
     int GetEntityCount() const override {
-        return static_cast<int>(g_Map.GetEntities().size());
+        return static_cast<int>(World().GetEntities().size());
     }
     const char* GetEntityKeyValue(int entityIndex, const char* key) const override {
-        const auto& entities = g_Map.GetEntities();
+        const auto& entities = World().GetEntities();
         if (entityIndex < 0 || entityIndex >= static_cast<int>(entities.size()) || key == nullptr) return nullptr;
 
         const std::string* value = entities[entityIndex].Get(key);
@@ -46,7 +46,7 @@ public:
     }
 
     bool GetBrushModelBounds(int modelIndex, glm::vec3* outMins, glm::vec3* outMaxs) const override {
-        return g_Map.GetModelBounds(modelIndex, outMins, outMaxs);
+        return World().GetModelBounds(modelIndex, outMins, outMaxs);
     }
 };
 EXPOSE_SINGLE_INTERFACE(WorldQueryImpl, IWorldQuery, WORLD_QUERY_INTERFACE_VERSION);

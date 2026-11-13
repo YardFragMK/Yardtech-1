@@ -3,6 +3,7 @@
 #include "BSPMapRenderer.h"
 #include "Logger.h"
 #include "Skybox.h"
+#include "World.h"
 #include "renderer/RenderStats.h"
 #include <SDL.h>
 
@@ -26,6 +27,7 @@ bool LoadMap(const std::string& bspPath) {
         return false;
     }
 
+    SetActiveWorld(nullptr, nullptr);   // BSP30 varsayilanina don (ileride baska bicimler buradan secilir)
     g_Skybox.Load(g_Map.GetSkyName());
     return true;
 }
@@ -50,6 +52,7 @@ bool LoadMapFromMemory(const std::vector<uint8_t>& bspData, const std::string& m
     }
     const double renderMs = MillisecondsSince(renderStart);
 
+    SetActiveWorld(nullptr, nullptr);   // BSP30 varsayilanina don (ileride baska bicimler buradan secilir)
     g_Skybox.Load(g_Map.GetSkyName());
     RenderStats::RecordLoadTimes(mapName, collisionMs, renderMs);
     return true;

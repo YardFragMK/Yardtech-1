@@ -26,6 +26,7 @@
     <ClInclude Include="EntityParser.h" />
     <ClInclude Include="Frustum.h" />
     <ClInclude Include="iclientdll.h" />
+    <ClInclude Include="ICollisionWorld.h" />
     <ClInclude Include="ienginecommon.h" />
     <ClInclude Include="ienginesound.h" />
     <ClInclude Include="interface.h" />

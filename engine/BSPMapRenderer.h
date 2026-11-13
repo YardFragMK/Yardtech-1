@@ -9,6 +9,7 @@
 #include "WadFile.h"
 #include "EntityParser.h"
 #include "Frustum.h"
+#include "IMapRenderer.h"
 #include "GLExtensions.h"
 
 // Sivi yuzey turu, texture adindan cikarilir ('!' veya '*' ile baslayan adlar).
@@ -48,15 +49,15 @@ struct WorldGridCell {
 // BSPMap::Load hem BSPMapRenderer::Load ile ayri ayri acar; bu kucuk bir
 // dosya-okuma tekrari pahasina, sunucunun hicbir grafik API'sine bagimli
 // olmamasini saglar.
-class BSPMapRenderer {
+class BSPMapRenderer : public IMapRenderer {
 public:
     bool Load(const std::string& bspPath, const std::vector<std::string>& wadSearchDirs = { "", "wads/", "textures/" });
-    bool LoadFromMemory(const std::vector<uint8_t>& bspData);
+    bool LoadFromMemory(const std::vector<uint8_t>& bspData) override;
 
-    void RenderWorld(const Frustum& frustum) const;
+    void RenderWorld(const Frustum& frustum) const override;
     void RenderWorld() const;
     void RenderModel(int modelIndex) const;
-    void RenderBrushEntities(const std::vector<Entity>& entities, const Frustum& frustum) const;
+    void RenderBrushEntities(const std::vector<Entity>& entities, const Frustum& frustum) const override;
     void RenderBrushEntities(const std::vector<Entity>& entities) const;
 
 private:

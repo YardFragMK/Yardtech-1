@@ -3,43 +3,34 @@
 #include <vector>
 #include <glm/glm.hpp>
 #include "BSPFormat.h"
-#include "EntityParser.h"
-#include "iworldquery.h"
-
-// Bir noktanin icinde bulundugu sivi turu (BSP yaprak icerigine gore).
-enum LiquidKind {
-    LIQUID_NONE = 0,
-    LIQUID_WATER = 1,
-    LIQUID_SLIME = 2,
-    LIQUID_LAVA = 3
-};
+#include "ICollisionWorld.h"
 
 // Yalnizca collision ve entity verisiyle ilgilenen, hicbir grafik API'sine
-// (OpenGL, Direct3D vb.) bagimliligi olmayan BSP okuyucu. Hem sunucunun
-// yetkili fizik simulasyonunda hem istemcinin tahmininde kullanilir. Gorsel
-// verilerle (texture, lightmap, gorunum) ilgili her sey ayri bir sinifta
-// (istemci tarafinda) yasar.
-class BSPMap {
+// (OpenGL, Direct3D vb.) bagimliligi olmayan BSP30 okuyucu. ICollisionWorld'un BSP30
+// gerceklestirmesidir; hem sunucunun yetkili fizik simulasyonunda hem istemcinin
+// tahmininde kullanilir. Gorsel verilerle (texture, lightmap, gorunum) ilgili her sey
+// ayri bir sinifta (istemci tarafinda) yasar.
+class BSPMap : public ICollisionWorld {
 public:
     bool Load(const std::string& bspPath);
-    bool LoadFromMemory(const std::vector<uint8_t>& bspData);
+    bool LoadFromMemory(const std::vector<uint8_t>& bspData) override;
 
     // hullIndex 0: nokta hull'u (dugum + yaprak agacindan kurulur), 1..3: clipnode hull'lari.
-    TraceResult TraceLine(const glm::vec3& start, const glm::vec3& end, int hullIndex = 1) const;
-    glm::vec3 SlideMove(const glm::vec3& start, const glm::vec3& end, int hullIndex = 1) const;
-    bool IsPointSolid(const glm::vec3& enginePos, int hullIndex) const;
+    TraceResult TraceLine(const glm::vec3& start, const glm::vec3& end, int hullIndex = 1) const override;
+    glm::vec3 SlideMove(const glm::vec3& start, const glm::vec3& end, int hullIndex = 1) const override;
+    bool IsPointSolid(const glm::vec3& enginePos, int hullIndex) const override;
 
     // Noktanin worldspawn icindeki sivi hacminde olup olmadigini dondurur
     // (LiquidKind). Brush entity'ler (func_water vb.) dahil degildir.
-    int GetLiquidAt(const glm::vec3& enginePos) const;
+    int GetLiquidAt(const glm::vec3& enginePos) const override;
 
-    const std::vector<Entity>& GetEntities() const { return m_entities; }
-    const std::string& GetSkyName() const { return m_skyName; }
+    const std::vector<Entity>& GetEntities() const override { return m_entities; }
+    const std::string& GetSkyName() const override { return m_skyName; }
 
     static glm::vec3 ParseOriginToEngineSpace(const std::string& originStr);
 
     // Brush modelinin motor uzayindaki sinir kutusu (tetikleyici hacimleri icin).
-    bool GetModelBounds(int index, glm::vec3* outMins, glm::vec3* outMaxs) const;
+    bool GetModelBounds(int index, glm::vec3* outMins, glm::vec3* outMaxs) const override;
 
 private:
     std::vector<BSPModel_t> m_models;

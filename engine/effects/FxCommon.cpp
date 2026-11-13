@@ -3,7 +3,7 @@
 #include <random>
 #include <windows.h>
 #include <GL/gl.h>
-#include "BSPMap.h"
+#include "../World.h"
 #include "../ConVarRegistry.h"
 
 namespace {
@@ -67,7 +67,7 @@ void Fx::BuildPlaneBasis(const glm::vec3& normal, glm::vec3& outTangent, glm::ve
 glm::vec3 Fx::GroundNormalAt(const glm::vec3& position) {
     const glm::vec3 from = position + glm::vec3(0.0f, kProbeHeightAbove, 0.0f);
     const glm::vec3 to = position - glm::vec3(0.0f, kProbeDepthBelow, 0.0f);
-    const TraceResult trace = g_Map.TraceLine(from, to, 0);
+    const TraceResult trace = World().TraceLine(from, to, 0);
 
     if (trace.fraction < 1.0f && glm::length(trace.planeNormal) > 0.5f) {
         const glm::vec3 normal = glm::normalize(trace.planeNormal);
