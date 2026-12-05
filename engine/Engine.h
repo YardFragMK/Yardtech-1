@@ -24,6 +24,7 @@ private:
 	void RenderFrame(float alpha, float deltaTime);
 
 	std::string m_overrideMap = "";
+	std::string m_gameDir = "";
 
 };
 

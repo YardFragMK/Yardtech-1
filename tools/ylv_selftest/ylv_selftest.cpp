@@ -1,3 +1,7 @@
+// .ylv okuyucu/yazici kendi kendine testi.
+// Derleme (Linux/MSYS): g++ -std=c++17 -g -Wall -Wextra -Wpedantic -fsanitize=address,undefined
+//                           -I../Y1-Shared ylv_selftest.cpp ../Y1-Shared/YLVFile.cpp -o ylv_selftest
+// Visual Studio: yeni bir konsol projesi; YLVFile.cpp ve bu dosya eklenir.
 #define _CRT_SECURE_NO_WARNINGS
 #include "YLVFile.h"
 

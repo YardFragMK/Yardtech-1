@@ -8,5 +8,6 @@
   <Project Path="Yardtech 1.vcxproj" Id="a0dffa10-b809-49f1-8af3-62bbe341033d" />
   <Project Path="ycilentdll/ycilentdll.vcxproj" Id="20aa7535-f562-4d88-80ab-2b03d3fa0d77" />
   <Project Path="ydedicatedserver/ydedicatedserver.vcxproj" Id="2adc68e6-4426-4b69-8010-848f0735bc52" />
+  <Project Path="ylvc/ylvc.vcxproj" Id="4c0dcb78-50b5-4d74-847e-2c713b213ff4" />
   <Project Path="yserverdll/yserverdll.vcxproj" Id="26b4f96d-995b-4fd0-9297-4dde578496f8" />
 </Solution>

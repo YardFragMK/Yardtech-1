@@ -38,7 +38,7 @@
 #include"EntityRenderer.h"
 #include"yg_ygui.h"
 #include"renderer/DynamicLights.h"
-#include "World.h"
+#include"World.h"
 #include"renderer/RenderStats.h"
 
 Renderer renderer;
@@ -72,6 +72,9 @@ bool Engine::initSystems(int argc, char* argv[]) {
 
 		if (arg == "--developer" || arg == "-d") {
 
+		}
+		else if (arg == "-game") {
+			m_gameDir = argv[++i]; // Bir sonraki argümanı harita adı olarak al
 		}
 		else if (arg == "+map" || arg == "-m") {
 			m_overrideMap = argv[++i]; // Bir sonraki argümanı harita adı olarak al
@@ -246,6 +249,10 @@ bool Engine::initSystems(int argc, char* argv[]) {
 	//=========================================================
 	// applying startup options
 	//=========================================================
+	if (!m_gameDir.empty()) {
+
+	}
+
 	if (!m_overrideMap.empty()) {
 		if (LoadLevel(m_overrideMap)) {
 			EnterPlaying();

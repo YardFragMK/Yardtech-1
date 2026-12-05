@@ -19,138 +19,138 @@
 // (miniz ya da baska) cagiran tarafindan LoadOptions/Writer ile verilir.
 namespace ylv {
 
-    // Sikistirma kancalari. Hicbiri verilmezse sikistirilmis lump'lar reddedilir.
-    struct Codec {
-        bool (*decompress)(const uint8_t* source, uint64_t sourceSize, uint8_t* destination, uint64_t destinationSize) = nullptr;
-        bool (*compress)(const uint8_t* source, uint64_t sourceSize, std::vector<uint8_t>& output) = nullptr;
+// Sikistirma kancalari. Hicbiri verilmezse sikistirilmis lump'lar reddedilir.
+struct Codec {
+    bool (*decompress)(const uint8_t* source, uint64_t sourceSize, uint8_t* destination, uint64_t destinationSize) = nullptr;
+    bool (*compress)(const uint8_t* source, uint64_t sourceSize, std::vector<uint8_t>& output) = nullptr;
+};
+
+struct LoadOptions {
+    bool verifyCrc = true;                  // lump CRC'lerini dogrula (kapatmak yalnizca hiz icindir)
+    uint64_t maxLumpBytes = 1ull << 30;     // acilmis bir lump'in kabul edilen ust siniri (1 GiB)
+    Codec codec;
+};
+
+uint32_t Crc32(const void* data, uint64_t size);
+std::string IdToString(uint32_t id);
+
+struct LumpView {
+    const uint8_t* data = nullptr;          // File yasadigi surece gecerli
+    uint64_t size = 0;
+    uint16_t version = 0;
+};
+
+class File {
+public:
+    // Dosya baytlarinin sahipligini alir. Basarisizsa error doldurulur.
+    bool LoadFromMemory(std::vector<uint8_t> bytes, const LoadOptions& options, std::string& error);
+
+    uint16_t VersionMinor() const { return m_header.versionMinor; }
+    bool HasLump(uint32_t id) const { return FindSlot(id) != nullptr; }
+
+    // Lump icerigi (gerekirse acilir ve CRC'si dogrulanir).
+    bool GetLump(uint32_t id, LumpView& out, std::string& error);
+
+    // Lump'i T dizisi olarak kopyalar. required = false ise eksik lump hata degil, bos dizidir.
+    template <class T>
+    bool ReadArray(uint32_t id, uint16_t expectedVersion, bool required, std::vector<T>& out, std::string& error);
+
+private:
+    struct Slot {
+        LumpEntry entry{};
+        std::vector<uint8_t> decoded;       // sikistirilmis lump'larin acilmis hali
+        bool decodedReady = false;
+        bool crcChecked = false;
     };
 
-    struct LoadOptions {
-        bool verifyCrc = true;                  // lump CRC'lerini dogrula (kapatmak yalnizca hiz icindir)
-        uint64_t maxLumpBytes = 1ull << 30;     // acilmis bir lump'in kabul edilen ust siniri (1 GiB)
-        Codec codec;
-    };
+    Slot* FindSlot(uint32_t id);
+    const Slot* FindSlot(uint32_t id) const;
+    bool GetLumpChecked(uint32_t id, uint16_t expectedVersion, uint64_t elementSize, bool required,
+        LumpView& view, bool& present, std::string& error);
 
-    uint32_t Crc32(const void* data, uint64_t size);
-    std::string IdToString(uint32_t id);
+    std::vector<uint8_t> m_bytes;
+    std::vector<Slot> m_slots;
+    LoadOptions m_options;
+    Header m_header{};
+};
 
-    struct LumpView {
-        const uint8_t* data = nullptr;          // File yasadigi surece gecerli
-        uint64_t size = 0;
-        uint16_t version = 0;
-    };
+template <class T>
+bool File::ReadArray(uint32_t id, uint16_t expectedVersion, bool required, std::vector<T>& out, std::string& error) {
+    static_assert(std::is_trivially_copyable<T>::value, "ReadArray yalnizca duz veri tipleri icindir");
+    out.clear();
 
-    class File {
-    public:
-        // Dosya baytlarinin sahipligini alir. Basarisizsa error doldurulur.
-        bool LoadFromMemory(std::vector<uint8_t> bytes, const LoadOptions& options, std::string& error);
+    LumpView view;
+    bool present = false;
+    if (!GetLumpChecked(id, expectedVersion, sizeof(T), required, view, present, error)) return false;
+    if (!present) return true;
 
-        uint16_t VersionMinor() const { return m_header.versionMinor; }
-        bool HasLump(uint32_t id) const { return FindSlot(id) != nullptr; }
+    out.resize(static_cast<size_t>(view.size / sizeof(T)));
+    if (view.size > 0) std::memcpy(out.data(), view.data, static_cast<size_t>(view.size));
+    return true;
+}
 
-        // Lump icerigi (gerekirse acilir ve CRC'si dogrulanir).
-        bool GetLump(uint32_t id, LumpView& out, std::string& error);
+class Writer {
+public:
+    explicit Writer(const Codec& codec = Codec()) : m_codec(codec) {}
 
-        // Lump'i T dizisi olarak kopyalar. required = false ise eksik lump hata degil, bos dizidir.
-        template <class T>
-        bool ReadArray(uint32_t id, uint16_t expectedVersion, bool required, std::vector<T>& out, std::string& error);
-
-    private:
-        struct Slot {
-            LumpEntry entry{};
-            std::vector<uint8_t> decoded;       // sikistirilmis lump'larin acilmis hali
-            bool decodedReady = false;
-            bool crcChecked = false;
-        };
-
-        Slot* FindSlot(uint32_t id);
-        const Slot* FindSlot(uint32_t id) const;
-        bool GetLumpChecked(uint32_t id, uint16_t expectedVersion, uint64_t elementSize, bool required,
-            LumpView& view, bool& present, std::string& error);
-
-        std::vector<uint8_t> m_bytes;
-        std::vector<Slot> m_slots;
-        LoadOptions m_options;
-        Header m_header{};
-    };
+    bool AddLump(uint32_t id, uint16_t version, const void* data, uint64_t size, bool compress, std::string& error);
 
     template <class T>
-    bool File::ReadArray(uint32_t id, uint16_t expectedVersion, bool required, std::vector<T>& out, std::string& error) {
-        static_assert(std::is_trivially_copyable<T>::value, "ReadArray yalnizca duz veri tipleri icindir");
-        out.clear();
-
-        LumpView view;
-        bool present = false;
-        if (!GetLumpChecked(id, expectedVersion, sizeof(T), required, view, present, error)) return false;
-        if (!present) return true;
-
-        out.resize(static_cast<size_t>(view.size / sizeof(T)));
-        if (view.size > 0) std::memcpy(out.data(), view.data, static_cast<size_t>(view.size));
-        return true;
+    bool AddArray(uint32_t id, uint16_t version, const std::vector<T>& values, bool compress, std::string& error) {
+        static_assert(std::is_trivially_copyable<T>::value, "AddArray yalnizca duz veri tipleri icindir");
+        return AddLump(id, version, values.data(), static_cast<uint64_t>(values.size()) * sizeof(T), compress, error);
     }
 
-    class Writer {
-    public:
-        explicit Writer(const Codec& codec = Codec()) : m_codec(codec) {}
+    // Tum lump'lari tek bir dosya tamponuna yazar (baslik + hizali lump'lar + dizin).
+    bool Build(std::vector<uint8_t>& out, std::string& error) const;
 
-        bool AddLump(uint32_t id, uint16_t version, const void* data, uint64_t size, bool compress, std::string& error);
-
-        template <class T>
-        bool AddArray(uint32_t id, uint16_t version, const std::vector<T>& values, bool compress, std::string& error) {
-            static_assert(std::is_trivially_copyable<T>::value, "AddArray yalnizca duz veri tipleri icindir");
-            return AddLump(id, version, values.data(), static_cast<uint64_t>(values.size()) * sizeof(T), compress, error);
-        }
-
-        // Tum lump'lari tek bir dosya tamponuna yazar (baslik + hizali lump'lar + dizin).
-        bool Build(std::vector<uint8_t>& out, std::string& error) const;
-
-    private:
-        struct Pending {
-            uint32_t id = 0;
-            uint16_t version = 0;
-            uint16_t compression = kCompressionNone;
-            std::vector<uint8_t> stored;
-            uint64_t rawSize = 0;
-            uint32_t crc = 0;
-        };
-
-        Codec m_codec;
-        std::vector<Pending> m_pending;
+private:
+    struct Pending {
+        uint32_t id = 0;
+        uint16_t version = 0;
+        uint16_t compression = kCompressionNone;
+        std::vector<uint8_t> stored;
+        uint64_t rawSize = 0;
+        uint32_t crc = 0;
     };
 
-    // ---------------------------------------------------------------------------------------------
-    // Bellek ici harita
-    // ---------------------------------------------------------------------------------------------
-    struct LightmapData {
-        uint32_t pageCount = 0;
-        uint32_t pageSize = 0;
-        uint32_t pixelFormat = kLightmapRgb8;
-        std::vector<uint8_t> pixels;            // pageCount * pageSize * pageSize * bytesPerPixel
-    };
+    Codec m_codec;
+    std::vector<Pending> m_pending;
+};
 
-    struct LoadedMap {
-        Meta meta{};
-        std::string entities;
-        std::vector<Material> materials;
-        std::vector<Model> models;
-        std::vector<Chunk> chunks;
-        std::vector<Batch> batches;
-        std::vector<Vertex> vertices;
-        std::vector<uint32_t> indices;
-        std::vector<Plane> planes;
-        std::vector<Brush> brushes;
-        std::vector<BrushSide> brushSides;
-        std::vector<BvhNode> bvh;
-        LightmapData lightmaps;
-    };
+// ---------------------------------------------------------------------------------------------
+// Bellek ici harita
+// ---------------------------------------------------------------------------------------------
+struct LightmapData {
+    uint32_t pageCount = 0;
+    uint32_t pageSize = 0;
+    uint32_t pixelFormat = kLightmapRgb8;
+    std::vector<uint8_t> pixels;            // pageCount * pageSize * pageSize * bytesPerPixel
+};
 
-    // Lump'lari okur ve ValidateMapData ile capraz basvurulari denetler.
-    bool LoadMapData(File& file, LoadedMap& out, std::string& error);
+struct LoadedMap {
+    Meta meta{};
+    std::string entities;
+    std::vector<Material> materials;
+    std::vector<Model> models;
+    std::vector<Chunk> chunks;
+    std::vector<Batch> batches;
+    std::vector<Vertex> vertices;
+    std::vector<uint32_t> indices;
+    std::vector<Plane> planes;
+    std::vector<Brush> brushes;
+    std::vector<BrushSide> brushSides;
+    std::vector<BvhNode> bvh;
+    LightmapData lightmaps;
+};
 
-    // Tum aralik/indeks/sonlu-sayi kurallarini denetler. Yazmadan once ve okuduktan sonra cagrilir.
-    bool ValidateMapData(const LoadedMap& map, std::string& error);
+// Lump'lari okur ve ValidateMapData ile capraz basvurulari denetler.
+bool LoadMapData(File& file, LoadedMap& out, std::string& error);
 
-    // Gecerli bir haritayi .ylv baytlarina cevirir. compressBulk: kose/indeks/lightmap lump'larini sikistir.
-    bool SaveMapData(const LoadedMap& map, const Codec& codec, bool compressBulk, std::vector<uint8_t>& out, std::string& error);
+// Tum aralik/indeks/sonlu-sayi kurallarini denetler. Yazmadan once ve okuduktan sonra cagrilir.
+bool ValidateMapData(const LoadedMap& map, std::string& error);
+
+// Gecerli bir haritayi .ylv baytlarina cevirir. compressBulk: kose/indeks/lightmap lump'larini sikistir.
+bool SaveMapData(const LoadedMap& map, const Codec& codec, bool compressBulk, std::vector<uint8_t>& out, std::string& error);
 
 }  // namespace ylv
