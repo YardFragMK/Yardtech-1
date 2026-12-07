@@ -10,6 +10,7 @@
 #include "Engine.h"
 #include "GLExtensions.h"
 #include "TGALoader.h"
+#include "ConVarRegistry.h"
 #include "VFSypak.h"
 #include "YLVFile.h"
 #include "console/Console.h"
@@ -20,193 +21,195 @@
 
 namespace {
 
-//==========================================================================
-// VBO destegi: GLExtensions'a dokunmadan bu dosyada yuklenir (OpenGL 1.5 cekirdek islevleri).
-//==========================================================================
+    //==========================================================================
+    // VBO destegi: GLExtensions'a dokunmadan bu dosyada yuklenir (OpenGL 1.5 cekirdek islevleri).
+    //==========================================================================
 #ifndef GL_ARRAY_BUFFER
 #define GL_ARRAY_BUFFER 0x8892
 #define GL_ELEMENT_ARRAY_BUFFER 0x8893
 #define GL_STATIC_DRAW 0x88E4
 #endif
 
-typedef void (APIENTRY* GenBuffersFn)(GLsizei count, GLuint* buffers);
-typedef void (APIENTRY* BindBufferFn)(GLenum target, GLuint buffer);
-typedef void (APIENTRY* BufferDataFn)(GLenum target, ptrdiff_t size, const void* data, GLenum usage);
-typedef void (APIENTRY* DeleteBuffersFn)(GLsizei count, const GLuint* buffers);
-typedef void (APIENTRY* ClientActiveTextureFn)(GLenum texture);
+    typedef void (APIENTRY* GenBuffersFn)(GLsizei count, GLuint* buffers);
+    typedef void (APIENTRY* BindBufferFn)(GLenum target, GLuint buffer);
+    typedef void (APIENTRY* BufferDataFn)(GLenum target, ptrdiff_t size, const void* data, GLenum usage);
+    typedef void (APIENTRY* DeleteBuffersFn)(GLsizei count, const GLuint* buffers);
+    typedef void (APIENTRY* ClientActiveTextureFn)(GLenum texture);
 
-GenBuffersFn g_glGenBuffers = nullptr;
-BindBufferFn g_glBindBuffer = nullptr;
-BufferDataFn g_glBufferData = nullptr;
-DeleteBuffersFn g_glDeleteBuffers = nullptr;
-ClientActiveTextureFn g_glClientActiveTexture = nullptr;   // yoksa varsayilan doku birimi 0 kabul edilir
+    GenBuffersFn g_glGenBuffers = nullptr;
+    BindBufferFn g_glBindBuffer = nullptr;
+    BufferDataFn g_glBufferData = nullptr;
+    DeleteBuffersFn g_glDeleteBuffers = nullptr;
+    ClientActiveTextureFn g_glClientActiveTexture = nullptr;   // yoksa varsayilan doku birimi 0 kabul edilir
 
-// Bazi suruculer basarisizlikta 0 yerine 1, 2, 3 veya -1 dondurur.
-template <typename T>
-bool LoadProc(T& target, const char* name) {
-    const uintptr_t address = reinterpret_cast<uintptr_t>(wglGetProcAddress(name));
-    if (address <= 3 || address == static_cast<uintptr_t>(-1)) {
-        target = nullptr;
+    YlvRenderer* g_activeRenderer = nullptr;   // "ylv_materials" komutunun gosterdigi nesne
+
+    // Bazi suruculer basarisizlikta 0 yerine 1, 2, 3 veya -1 dondurur.
+    template <typename T>
+    bool LoadProc(T& target, const char* name) {
+        const uintptr_t address = reinterpret_cast<uintptr_t>(wglGetProcAddress(name));
+        if (address <= 3 || address == static_cast<uintptr_t>(-1)) {
+            target = nullptr;
+            return false;
+        }
+        target = reinterpret_cast<T>(address);
+        return true;
+    }
+
+    bool LoadBufferFunctions() {
+        static bool tried = false;
+        static bool available = false;
+        if (tried) return available;
+        tried = true;
+
+        bool ok = true;
+        ok &= LoadProc(g_glGenBuffers, "glGenBuffers");
+        ok &= LoadProc(g_glBindBuffer, "glBindBuffer");
+        ok &= LoadProc(g_glBufferData, "glBufferData");
+        ok &= LoadProc(g_glDeleteBuffers, "glDeleteBuffers");
+        LoadProc(g_glClientActiveTexture, "glClientActiveTexture");
+        available = ok;
+        return available;
+    }
+
+    //==========================================================================
+    // Sabitler
+    //==========================================================================
+    constexpr int kMaxMissingTextureLogs = 16;          // yuklemede eksik doku icin en cok kac uyari satiri yazilir
+    constexpr float kDefaultTextureSize = 64.0f;        // doku bulunamazsa UV'yi bolen boyut (texel)
+    constexpr int kInt8NormalMax = 127;                 // int8 normalin en buyuk degeri
+    constexpr uint32_t kLiquidTypeBits = 0x7;           // malzeme bayragindaki sivi turu alani: 3 bit (0 yok, 1 su, 2 asit, 3 lav, 4 kan)
+
+    // Sivi malzemelerin gorunumu (BSPMapRenderer'daki degerlerle ayni).
+    struct LiquidParams {
+        float alpha;
+        float speed;        // dalga ve kayma hizi carpani
+        float warp;         // dalga genligi (doku koordinati biriminde)
+        float glow;         // nabiz atan ek parlaklik
+        float tint[3];
+        bool translucent;
+    };
+
+    const LiquidParams& LiquidParamsFor(int liquid) {
+        static const LiquidParams water = { 0.72f, 1.00f, 0.025f, 0.00f, { 0.85f, 0.95f, 1.00f }, true };
+        static const LiquidParams acid = { 0.88f, 0.70f, 0.030f, 0.15f, { 0.90f, 1.00f, 0.70f }, true };
+        static const LiquidParams lava = { 1.00f, 0.35f, 0.045f, 0.35f, { 1.00f, 0.90f, 0.80f }, false };
+        static const LiquidParams blood = { 0.92f, 0.45f, 0.020f, 0.05f, { 1.00f, 0.85f, 0.85f }, true };
+
+        switch (liquid) {
+        case 2: return acid;
+        case 3: return lava;
+        case 4: return blood;
+        default: return water;
+        }
+    }
+
+    // Ekran karti icin kose bicimi: 24 bayt (dosyadaki 36 baytlik kosenin cizime yeten kismi).
+    struct GpuVertex {
+        float position[3];
+        int8_t normal[3];
+        int8_t pad;
+        float uv[2];
+    };
+    static_assert(sizeof(GpuVertex) == 24, "GpuVertex 24 bayt olmali");
+
+    struct DrawItem {
+        uint32_t material = 0;
+        uint32_t batch = 0;
+        bool lit = false;       // bir dinamik isik bu parcaya ulasiyor: worldlit shader'i ile cizilir
+    };
+
+    bool DrawItemLess(const DrawItem& a, const DrawItem& b) {
+        if (a.lit != b.lit) return a.lit < b.lit;
+        if (a.material != b.material) return a.material < b.material;
+        return a.batch < b.batch;
+    }
+
+    // Yazarlik uzayi (Z yukari) -> motor uzayi (Y yukari).
+    glm::vec3 ToEngine(double x, double y, double z) {
+        return glm::vec3(static_cast<float>(x), static_cast<float>(z), static_cast<float>(-y));
+    }
+
+    std::string MaterialName(const ylv::Material& material) {
+        size_t length = 0;
+        while (length < sizeof(material.name) && material.name[length] != '\0') ++length;
+        return std::string(material.name, length);
+    }
+
+    std::string BaseName(const std::string& name) {
+        const size_t slash = name.find_last_of("/\\");
+        return (slash == std::string::npos) ? name : name.substr(slash + 1);
+    }
+
+    //==========================================================================
+    // Dinamik isik: worldlit shader'i (BSP yoluyla ayni uniform duzeni)
+    //==========================================================================
+    struct LightState {
+        ShaderProgram* shader = nullptr;    // nullptr: isik yok, FFP ile cizilir
+        std::vector<DynamicLights::Light> lights;
+    };
+
+    LightState BeginLights() {
+        LightState state;
+
+        static bool tried = false;
+        if (!tried) {
+            tried = true;
+            if (ShaderLibrary::Get("worldlit") == nullptr) ShaderLibrary::Load("worldlit");
+        }
+        if (!DynamicLights::IsEnabled()) return state;
+
+        ShaderProgram* shader = ShaderLibrary::Get("worldlit");
+        if (shader == nullptr) return state;
+
+        const glm::dmat4 view = renderer.GetViewMatrix();
+        const glm::vec3 eye = glm::vec3(glm::inverse(view)[3]);
+
+        state.lights = DynamicLights::GetNearest(eye);
+        if (state.lights.empty()) return state;
+
+        // Isik konumlari goz uzayina cevrilir: shader brush entity donusumu ya da ters matris gerektirmez.
+        constexpr int kMax = DynamicLights::MAX_SHADER_LIGHTS;
+        float positions[kMax * 4] = {};
+        float colors[kMax * 4] = {};
+        const int count = static_cast<int>(std::min<size_t>(state.lights.size(), kMax));
+
+        for (int i = 0; i < count; ++i) {
+            const DynamicLights::Light& light = state.lights[static_cast<size_t>(i)];
+            const glm::dvec4 eyePosition = view * glm::dvec4(glm::dvec3(light.position), 1.0);
+
+            positions[i * 4 + 0] = static_cast<float>(eyePosition.x);
+            positions[i * 4 + 1] = static_cast<float>(eyePosition.y);
+            positions[i * 4 + 2] = static_cast<float>(eyePosition.z);
+            positions[i * 4 + 3] = light.radius;
+
+            colors[i * 4 + 0] = light.color.r;
+            colors[i * 4 + 1] = light.color.g;
+            colors[i * 4 + 2] = light.color.b;
+        }
+
+        shader->Bind();
+        shader->SetInt("uDiffuse", 0);
+        shader->SetInt("uLightmap", 1);
+        shader->SetInt("uHasLightmap", 0);      // .ylv M1'de lightmap yok: shader sabit 0.5 * 2 = tam parlak kullanir
+        shader->SetInt("uLightCount", count);
+        shader->SetVec4Array("uLightPos", positions, kMax);
+        shader->SetVec4Array("uLightColor", colors, kMax);
+        ShaderProgram::Unbind();
+
+        state.shader = shader;
+        return state;
+    }
+
+    // Isik kuresi parca sinir kutusuna degiyor mu?
+    bool ChunkTouchedByLights(const glm::vec3& mins, const glm::vec3& maxs, const std::vector<DynamicLights::Light>& lights) {
+        for (const DynamicLights::Light& light : lights) {
+            const glm::vec3 closest = glm::clamp(light.position, mins, maxs);
+            const glm::vec3 delta = light.position - closest;
+            if (glm::dot(delta, delta) < light.radius * light.radius) return true;
+        }
         return false;
     }
-    target = reinterpret_cast<T>(address);
-    return true;
-}
-
-bool LoadBufferFunctions() {
-    static bool tried = false;
-    static bool available = false;
-    if (tried) return available;
-    tried = true;
-
-    bool ok = true;
-    ok &= LoadProc(g_glGenBuffers, "glGenBuffers");
-    ok &= LoadProc(g_glBindBuffer, "glBindBuffer");
-    ok &= LoadProc(g_glBufferData, "glBufferData");
-    ok &= LoadProc(g_glDeleteBuffers, "glDeleteBuffers");
-    LoadProc(g_glClientActiveTexture, "glClientActiveTexture");
-    available = ok;
-    return available;
-}
-
-//==========================================================================
-// Sabitler
-//==========================================================================
-constexpr int kMaxMissingTextureLogs = 16;          // yuklemede eksik doku icin en cok kac uyari satiri yazilir
-constexpr float kDefaultTextureSize = 64.0f;        // doku bulunamazsa UV'yi bolen boyut (texel)
-constexpr int kInt8NormalMax = 127;                 // int8 normalin en buyuk degeri
-constexpr uint32_t kLiquidTypeBits = 0x7;           // malzeme bayragindaki sivi turu alani: 3 bit (0 yok, 1 su, 2 asit, 3 lav, 4 kan)
-
-// Sivi malzemelerin gorunumu (BSPMapRenderer'daki degerlerle ayni).
-struct LiquidParams {
-    float alpha;
-    float speed;        // dalga ve kayma hizi carpani
-    float warp;         // dalga genligi (doku koordinati biriminde)
-    float glow;         // nabiz atan ek parlaklik
-    float tint[3];
-    bool translucent;
-};
-
-const LiquidParams& LiquidParamsFor(int liquid) {
-    static const LiquidParams water = { 0.72f, 1.00f, 0.025f, 0.00f, { 0.85f, 0.95f, 1.00f }, true };
-    static const LiquidParams acid = { 0.88f, 0.70f, 0.030f, 0.15f, { 0.90f, 1.00f, 0.70f }, true };
-    static const LiquidParams lava = { 1.00f, 0.35f, 0.045f, 0.35f, { 1.00f, 0.90f, 0.80f }, false };
-    static const LiquidParams blood = { 0.92f, 0.45f, 0.020f, 0.05f, { 1.00f, 0.85f, 0.85f }, true };
-
-    switch (liquid) {
-    case 2: return acid;
-    case 3: return lava;
-    case 4: return blood;
-    default: return water;
-    }
-}
-
-// Ekran karti icin kose bicimi: 24 bayt (dosyadaki 36 baytlik kosenin cizime yeten kismi).
-struct GpuVertex {
-    float position[3];
-    int8_t normal[3];
-    int8_t pad;
-    float uv[2];
-};
-static_assert(sizeof(GpuVertex) == 24, "GpuVertex 24 bayt olmali");
-
-struct DrawItem {
-    uint32_t material = 0;
-    uint32_t batch = 0;
-    bool lit = false;       // bir dinamik isik bu parcaya ulasiyor: worldlit shader'i ile cizilir
-};
-
-bool DrawItemLess(const DrawItem& a, const DrawItem& b) {
-    if (a.lit != b.lit) return a.lit < b.lit;
-    if (a.material != b.material) return a.material < b.material;
-    return a.batch < b.batch;
-}
-
-// Yazarlik uzayi (Z yukari) -> motor uzayi (Y yukari).
-glm::vec3 ToEngine(double x, double y, double z) {
-    return glm::vec3(static_cast<float>(x), static_cast<float>(z), static_cast<float>(-y));
-}
-
-std::string MaterialName(const ylv::Material& material) {
-    size_t length = 0;
-    while (length < sizeof(material.name) && material.name[length] != '\0') ++length;
-    return std::string(material.name, length);
-}
-
-std::string BaseName(const std::string& name) {
-    const size_t slash = name.find_last_of("/\\");
-    return (slash == std::string::npos) ? name : name.substr(slash + 1);
-}
-
-//==========================================================================
-// Dinamik isik: worldlit shader'i (BSP yoluyla ayni uniform duzeni)
-//==========================================================================
-struct LightState {
-    ShaderProgram* shader = nullptr;    // nullptr: isik yok, FFP ile cizilir
-    std::vector<DynamicLights::Light> lights;
-};
-
-LightState BeginLights() {
-    LightState state;
-
-    static bool tried = false;
-    if (!tried) {
-        tried = true;
-        if (ShaderLibrary::Get("worldlit") == nullptr) ShaderLibrary::Load("worldlit");
-    }
-    if (!DynamicLights::IsEnabled()) return state;
-
-    ShaderProgram* shader = ShaderLibrary::Get("worldlit");
-    if (shader == nullptr) return state;
-
-    const glm::dmat4 view = renderer.GetViewMatrix();
-    const glm::vec3 eye = glm::vec3(glm::inverse(view)[3]);
-
-    state.lights = DynamicLights::GetNearest(eye);
-    if (state.lights.empty()) return state;
-
-    // Isik konumlari goz uzayina cevrilir: shader brush entity donusumu ya da ters matris gerektirmez.
-    constexpr int kMax = DynamicLights::MAX_SHADER_LIGHTS;
-    float positions[kMax * 4] = {};
-    float colors[kMax * 4] = {};
-    const int count = static_cast<int>(std::min<size_t>(state.lights.size(), kMax));
-
-    for (int i = 0; i < count; ++i) {
-        const DynamicLights::Light& light = state.lights[static_cast<size_t>(i)];
-        const glm::dvec4 eyePosition = view * glm::dvec4(glm::dvec3(light.position), 1.0);
-
-        positions[i * 4 + 0] = static_cast<float>(eyePosition.x);
-        positions[i * 4 + 1] = static_cast<float>(eyePosition.y);
-        positions[i * 4 + 2] = static_cast<float>(eyePosition.z);
-        positions[i * 4 + 3] = light.radius;
-
-        colors[i * 4 + 0] = light.color.r;
-        colors[i * 4 + 1] = light.color.g;
-        colors[i * 4 + 2] = light.color.b;
-    }
-
-    shader->Bind();
-    shader->SetInt("uDiffuse", 0);
-    shader->SetInt("uLightmap", 1);
-    shader->SetInt("uHasLightmap", 0);      // .ylv M1'de lightmap yok: shader sabit 0.5 * 2 = tam parlak kullanir
-    shader->SetInt("uLightCount", count);
-    shader->SetVec4Array("uLightPos", positions, kMax);
-    shader->SetVec4Array("uLightColor", colors, kMax);
-    ShaderProgram::Unbind();
-
-    state.shader = shader;
-    return state;
-}
-
-// Isik kuresi parca sinir kutusuna degiyor mu?
-bool ChunkTouchedByLights(const glm::vec3& mins, const glm::vec3& maxs, const std::vector<DynamicLights::Light>& lights) {
-    for (const DynamicLights::Light& light : lights) {
-        const glm::vec3 closest = glm::clamp(light.position, mins, maxs);
-        const glm::vec3 delta = light.position - closest;
-        if (glm::dot(delta, delta) < light.radius * light.radius) return true;
-    }
-    return false;
-}
 
 }  // namespace
 
@@ -233,6 +236,7 @@ void YlvRenderer::Unload() {
     m_indexBuffer = 0;
 
     m_materials.clear();
+    m_materialNames.clear();
     m_batches.clear();
     m_chunks.clear();
     m_models.clear();
@@ -240,64 +244,120 @@ void YlvRenderer::Unload() {
     m_loaded = false;
 }
 
-bool YlvRenderer::LoadTgaTexture(const std::string& name, GLuint& texture, int& width, int& height) {
-    const std::vector<uint8_t> bytes = vfs.ReadFile("textures/" + name + ".tga");
-    if (bytes.empty()) return false;
+bool YlvRenderer::LoadTgaTexture(const std::string& name, GLuint& texture, int& width, int& height, std::string& failure) {
+    // Malzeme adi hem tam yol ("moon/metal01") hem yalnizca son bilesen ("metal01") olarak denenir.
+    std::vector<std::string> candidates;
+    candidates.push_back("textures/" + name + ".tga");
+    const std::string baseName = BaseName(name);
+    if (baseName != name) candidates.push_back("textures/" + baseName + ".tga");
 
-    std::vector<uint8_t> pixels;
-    int w = 0, h = 0;
-    if (!LoadTGAFromMemory(bytes, pixels, w, h) || w <= 0 || h <= 0) return false;
+    failure.clear();
+    auto addFailure = [&failure](const std::string& text) {
+        if (!failure.empty()) failure += "; ";
+        failure += text;
+        };
 
-    texture = CreateGLTextureFromRGBA(pixels, w, h);
-    if (texture == 0) return false;
+    for (const std::string& path : candidates) {
+        if (!vfs.Exists(path)) {
+            addFailure(path + " yok");
+            continue;
+        }
 
-    m_textures.insert(texture);
-    width = w;
-    height = h;
-    return true;
+        const std::vector<uint8_t> bytes = vfs.ReadFile(path);
+        std::vector<uint8_t> pixels;
+        int w = 0, h = 0;
+        if (bytes.empty() || !LoadTGAFromMemory(bytes, pixels, w, h) || w <= 0 || h <= 0) {
+            addFailure(path + " var ama TGA olarak cozulemedi (24/32 bit TGA olmali)");
+            continue;
+        }
+
+        texture = CreateGLTextureFromRGBA(pixels, w, h);
+        if (texture == 0) {
+            addFailure(path + " icin GL dokusu olusturulamadi");
+            continue;
+        }
+
+        m_textures.insert(texture);
+        width = w;
+        height = h;
+        failure.clear();
+        return true;
+    }
+    return false;
 }
 
-// Haritanin "wad" anahtarindaki WAD'lari yukler (BSP yoluyla ayni mantik). Not: WadFile, icindeki
-// butun dokulari yukleme aninda cozer; bu yuzden yalnizca TGA'da bulunamayan malzeme varsa cagrilir.
-void YlvRenderer::LoadWads(const std::string& entityText) {
+// Haritanin "wad" anahtarindaki WAD'lari yukler (BSP yoluyla ayni mantik). Anahtar yoksa ya da hicbiri
+// yuklenemezse map/ ve wads/ altindaki tum WAD'lar denenir. Not: WadFile, icindeki butun dokulari yukleme
+// aninda cozer; bu yuzden yalnizca TGA'da bulunamayan malzeme varsa cagrilir.
+int YlvRenderer::LoadWads(const std::string& entityText) {
+    auto loadFile = [this](const std::string& path) -> bool {
+        const std::vector<uint8_t> buffer = vfs.ReadFile(path);
+        if (buffer.empty()) return false;
+
+        WadFile wad;
+        if (!wad.LoadFromMemory(buffer)) {
+            Console::Log("WARNING-> YLV: WAD cozulemedi: " + path);
+            return false;
+        }
+        m_wads.push_back(std::move(wad));
+        Console::Log("YLV: WAD yuklendi: " + path);
+        return true;
+        };
+
+    // 1) worldspawn'daki "wad" anahtari (noktali virgulle ayrilmis liste).
+    std::string wadList;
     size_t position = entityText.find("\"wad\"");
-    if (position == std::string::npos) return;
-    position = entityText.find('"', position + 5);
-    if (position == std::string::npos) return;
-    const size_t end = entityText.find('"', position + 1);
-    if (end == std::string::npos) return;
+    if (position != std::string::npos) {
+        position = entityText.find('"', position + 5);
+        const size_t end = (position == std::string::npos) ? std::string::npos : entityText.find('"', position + 1);
+        if (end != std::string::npos) wadList = entityText.substr(position + 1, end - position - 1);
+    }
+    if (wadList.empty()) Console::Log("YLV: worldspawn'da \"wad\" anahtari yok");
 
-    std::stringstream list(entityText.substr(position + 1, end - position - 1));
-    std::string token;
     static const char* const kDirectories[] = { "map/", "wads/", "textures/", "" };
-
+    std::stringstream list(wadList);
+    std::string token;
     while (std::getline(list, token, ';')) {
         if (token.empty()) continue;
         const std::string filename = BaseName(token);
 
+        bool found = false;
         for (const char* directory : kDirectories) {
-            const std::vector<uint8_t> buffer = vfs.ReadFile(std::string(directory) + filename);
-            if (buffer.empty()) continue;
+            if (loadFile(std::string(directory) + filename)) { found = true; break; }
+        }
+        if (!found) Console::Log("WARNING-> YLV: WAD bulunamadi: " + filename + " (map/, wads/, textures/ ve kok denendi)");
+    }
 
-            WadFile wad;
-            if (wad.LoadFromMemory(buffer)) {
-                m_wads.push_back(std::move(wad));
-                break;
+    // 2) Yedek: hicbir WAD yuklenemediyse map/ ve wads/ altindaki tum WAD'lar.
+    if (m_wads.empty()) {
+        Console::Log("YLV: map/ ve wads/ altindaki WAD dosyalari deneniyor");
+        static const char* const kScanDirectories[] = { "map/", "wads/" };
+        for (const char* directory : kScanDirectories) {
+            std::vector<std::string> files = vfs.ListFiles(directory, ".wad");
+            if (files.empty()) files = vfs.ListFiles(directory, "wad");
+            for (const std::string& file : files) {
+                if (!loadFile(file)) loadFile(std::string(directory) + file);
             }
         }
     }
+    return static_cast<int>(m_wads.size());
 }
 
 void YlvRenderer::BuildMaterials(const std::vector<ylv::Material>& materials, const std::string& entityText,
     std::vector<glm::vec2>& textureSizes) {
 
     m_materials.assign(materials.size(), GpuMaterial());
+    m_materialNames.assign(materials.size(), std::string());
     textureSizes.assign(materials.size(), glm::vec2(kDefaultTextureSize));
 
     std::vector<size_t> unresolved;
+    std::vector<std::string> failures(materials.size());
+    int fromTga = 0;
+
     for (size_t i = 0; i < materials.size(); ++i) {
         const uint32_t flags = materials[i].flags;
         GpuMaterial& material = m_materials[i];
+        m_materialNames[i] = MaterialName(materials[i]);
 
         material.drawn = (flags & (ylv::kMaterialSky | ylv::kMaterialNoDraw)) == 0;
         material.masked = (flags & ylv::kMaterialMasked) != 0;
@@ -305,52 +365,60 @@ void YlvRenderer::BuildMaterials(const std::vector<ylv::Material>& materials, co
         if (!material.drawn) continue;
 
         int width = 0, height = 0;
-        if (LoadTgaTexture(MaterialName(materials[i]), material.texture, width, height)) {
+        if (LoadTgaTexture(m_materialNames[i], material.texture, width, height, failures[i])) {
             textureSizes[i] = glm::vec2(static_cast<float>(width), static_cast<float>(height));
+            ++fromTga;
         }
         else {
             unresolved.push_back(i);
         }
     }
 
-    if (unresolved.empty()) return;
-
-    // TGA'da bulunamayanlar: haritanin WAD'lari.
-    LoadWads(entityText);
-
+    int fromWad = 0;
     int missing = 0;
-    for (size_t i : unresolved) {
-        const std::string name = MaterialName(materials[i]);
-        const std::string baseName = BaseName(name);
-        GpuMaterial& material = m_materials[i];
 
-        for (const WadFile& wad : m_wads) {
-            int width = 0, height = 0;
-            std::string found = name;
-            GLuint texture = wad.GetTexture(name, &width, &height);
-            if (texture == 0 && baseName != name) {
-                found = baseName;
-                texture = wad.GetTexture(baseName, &width, &height);
+    if (!unresolved.empty()) {
+        // TGA'da bulunamayanlar: haritanin WAD'lari.
+        const int wadCount = LoadWads(entityText);
+
+        for (size_t i : unresolved) {
+            const std::string& name = m_materialNames[i];
+            const std::string baseName = BaseName(name);
+            GpuMaterial& material = m_materials[i];
+
+            for (const WadFile& wad : m_wads) {
+                int width = 0, height = 0;
+                std::string found = name;
+                GLuint texture = wad.GetTexture(name, &width, &height);
+                if (texture == 0 && baseName != name) {
+                    found = baseName;
+                    texture = wad.GetTexture(baseName, &width, &height);
+                }
+                if (texture == 0) continue;
+
+                material.texture = texture;
+                if (wad.IsMasked(found)) material.masked = true;
+                if (width > 0 && height > 0) textureSizes[i] = glm::vec2(static_cast<float>(width), static_cast<float>(height));
+                m_textures.insert(texture);
+                ++fromWad;
+                break;
             }
-            if (texture == 0) continue;
 
-            material.texture = texture;
-            if (wad.IsMasked(found)) material.masked = true;
-            if (width > 0 && height > 0) textureSizes[i] = glm::vec2(static_cast<float>(width), static_cast<float>(height));
-            m_textures.insert(texture);
-            break;
+            if (material.texture == 0) {
+                ++missing;
+                if (missing <= kMaxMissingTextureLogs) {
+                    Console::Log("WARNING-> YLV: doku bulunamadi: \"" + name + "\" | TGA: " + failures[i]
+                        + " | WAD: " + std::to_string(wadCount) + " dosya yuklu, hicbirinde bu ad yok");
+                }
+            }
         }
-
-        if (material.texture == 0) {
-            ++missing;
-            if (missing <= kMaxMissingTextureLogs) {
-                Console::Log("WARNING-> YLV: doku bulunamadi (textures/" + name + ".tga ve WAD'larda yok): " + name);
-            }
+        if (missing > kMaxMissingTextureLogs) {
+            Console::Log("WARNING-> YLV: ayrica " + std::to_string(missing - kMaxMissingTextureLogs) + " eksik doku daha (magenta cizilecek)");
         }
     }
-    if (missing > kMaxMissingTextureLogs) {
-        Console::Log("WARNING-> YLV: ayrica " + std::to_string(missing - kMaxMissingTextureLogs) + " eksik doku daha (magenta cizilecek)");
-    }
+
+    Console::Log("YLV doku: " + std::to_string(fromTga) + " TGA'dan, " + std::to_string(fromWad) + " WAD'dan, "
+        + std::to_string(missing) + " eksik (ayrinti icin konsolda: ylv_materials)");
 }
 
 bool YlvRenderer::BuildGeometry(const ylv::LoadedMap& map, const std::vector<glm::vec2>& textureSizes) {
@@ -452,6 +520,15 @@ bool YlvRenderer::BuildGeometry(const ylv::LoadedMap& map, const std::vector<glm
 bool YlvRenderer::LoadFromMemory(const std::vector<uint8_t>& data) {
     Unload();
     m_lastError.clear();
+
+    g_activeRenderer = this;
+    static bool commandRegistered = false;
+    if (!commandRegistered) {
+        commandRegistered = true;
+        ConVarRegistry::RegisterCommand("ylv_materials", [](int, const char* const*) {
+            if (g_activeRenderer != nullptr) g_activeRenderer->DumpMaterials();
+            }, "YLV haritasinin malzeme ve doku durumunu listeler", CVAR_NONE);
+    }
 
     if (!LoadBufferFunctions()) return Fail("VBO destegi yok (OpenGL 1.5 gerekir)");
 
@@ -576,7 +653,7 @@ void YlvRenderer::DrawModel(const GpuModel& model, const Frustum* frustum, const
             glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
             ++stats.textureBinds;
         }
-    };
+        };
 
     auto drawBatch = [&](const DrawItem& item) {
         const GpuBatch& batch = m_batches[item.batch];
@@ -584,7 +661,7 @@ void YlvRenderer::DrawModel(const GpuModel& model, const Frustum* frustum, const
             reinterpret_cast<const void*>(static_cast<uintptr_t>(batch.firstIndex) * sizeof(uint32_t)));
         ++stats.drawCalls;
         stats.triangles += static_cast<int>(batch.indexCount / 3);
-    };
+        };
 
     // Opak ve maskeli gruplar: malzemeye gore siralidir, doku yalnizca malzeme degisince baglanir.
     auto drawList = [&](const std::vector<DrawItem>& items, bool alphaTest) {
@@ -621,7 +698,7 @@ void YlvRenderer::DrawModel(const GpuModel& model, const Frustum* frustum, const
             glDisable(GL_ALPHA_TEST);
             glDisable(GL_BLEND);
         }
-    };
+        };
 
     drawList(opaque, false);
     drawList(masked, true);
@@ -728,4 +805,25 @@ void YlvRenderer::RenderBrushEntities(const std::vector<Entity>& entities, const
         glPopMatrix();
     }
     if (arraysActive) EndArrays();
+}
+
+void YlvRenderer::DumpMaterials() const {
+    if (!m_loaded) {
+        Console::Log("YLV: yuklu harita yok");
+        return;
+    }
+
+    Console::Log("YLV malzemeler (" + std::to_string(m_materials.size()) + "):");
+    for (size_t i = 0; i < m_materials.size(); ++i) {
+        const GpuMaterial& material = m_materials[i];
+
+        std::string line = "  [" + std::to_string(i) + "] " + m_materialNames[i] + " : ";
+        if (!material.drawn) line += "cizilmez (sky/nodraw)";
+        else if (material.texture == 0) line += "DOKU YOK (magenta)";
+        else line += "doku #" + std::to_string(material.texture);
+
+        if (material.masked) line += " maskeli";
+        if (material.liquid != 0) line += " sivi";
+        Console::Log(line);
+    }
 }

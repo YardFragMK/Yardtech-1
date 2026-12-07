@@ -33,6 +33,9 @@ public:
     bool IsLoaded() const { return m_loaded; }
     const std::string& GetLastError() const { return m_lastError; }
 
+    // Konsola her malzemenin dokusunun durumunu yazar ("ylv_materials" komutu bunu cagirir).
+    void DumpMaterials() const;
+
 private:
     struct GpuMaterial {
         GLuint texture = 0;     // 0: doku bulunamadi (magenta cizilir)
@@ -64,14 +67,16 @@ private:
     bool Fail(const std::string& message);
     void BuildMaterials(const std::vector<ylv::Material>& materials, const std::string& entityText, std::vector<glm::vec2>& textureSizes);
     bool BuildGeometry(const ylv::LoadedMap& map, const std::vector<glm::vec2>& textureSizes);
-    bool LoadTgaTexture(const std::string& name, GLuint& texture, int& width, int& height);
-    void LoadWads(const std::string& entityText);
+    // failure: basarisizsa nedeni (hangi yollar denendi, dosya var mi, cozulebildi mi).
+    bool LoadTgaTexture(const std::string& name, GLuint& texture, int& width, int& height, std::string& failure);
+    int LoadWads(const std::string& entityText);     // yuklenen WAD sayisi
 
     void BeginArrays() const;
     void EndArrays() const;
     void DrawModel(const GpuModel& model, const Frustum* frustum, const glm::dvec3& offset, bool allowLights) const;
 
     std::vector<GpuMaterial> m_materials;
+    std::vector<std::string> m_materialNames;
     std::vector<GpuBatch> m_batches;
     std::vector<GpuChunk> m_chunks;
     std::vector<GpuModel> m_models;
