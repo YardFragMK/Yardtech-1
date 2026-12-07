@@ -186,6 +186,9 @@
     <ClCompile Include="engine\World.cpp">
       <Filter>Source Files\engine src</Filter>
     </ClCompile>
+    <ClCompile Include="engine\YlvRenderer.cpp">
+      <Filter>Source Files\engine src</Filter>
+    </ClCompile>
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="engine\console\Console.h">
@@ -336,6 +339,9 @@
       <Filter>Header Files\engine src</Filter>
     </ClInclude>
     <ClInclude Include="engine\World.h">
+      <Filter>Header Files\engine src</Filter>
+    </ClInclude>
+    <ClInclude Include="engine\YlvRenderer.h">
       <Filter>Header Files\engine src</Filter>
     </ClInclude>
   </ItemGroup>

@@ -93,6 +93,12 @@
     <ClInclude Include="ICollisionWorld.h">
       <Filter>Header Files\interface</Filter>
     </ClInclude>
+    <ClInclude Include="YLVCollision.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="YlvMap.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="BSPMap.cpp">
@@ -129,6 +135,12 @@
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="YLVFile.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="YLVCollision.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="YlvMap.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
   </ItemGroup>

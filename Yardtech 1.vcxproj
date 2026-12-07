@@ -212,6 +212,7 @@
     <ClCompile Include="engine\Window.cpp" />
     <ClCompile Include="engine\World.cpp" />
     <ClCompile Include="engine\YguiBridge.cpp" />
+    <ClCompile Include="engine\YlvRenderer.cpp" />
     <ClCompile Include="extern\glad\src\glad.c" />
     <ClCompile Include="game\src\GLBModel.cpp" />
     <ClCompile Include="game\src\Player.cpp" />
@@ -262,6 +263,7 @@
     <ClInclude Include="engine\Window.h" />
     <ClInclude Include="engine\World.h" />
     <ClInclude Include="engine\YguiBridge.h" />
+    <ClInclude Include="engine\YlvRenderer.h" />
     <ClInclude Include="game\src\e_ItemBase.h" />
     <ClInclude Include="game\src\e_PolyBase.h" />
     <ClInclude Include="game\src\e_TriggerBase.h" />

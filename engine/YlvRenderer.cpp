@@ -1,0 +1,731 @@
+#include "YlvRenderer.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <sstream>
+
+#include "Engine.h"
+#include "GLExtensions.h"
+#include "TGALoader.h"
+#include "VFSypak.h"
+#include "YLVFile.h"
+#include "console/Console.h"
+#include "renderer/DynamicLights.h"
+#include "renderer/RenderStats.h"
+#include "renderer/ShaderLibrary.h"
+#include "renderer/ShaderProgram.h"
+
+namespace {
+
+//==========================================================================
+// VBO destegi: GLExtensions'a dokunmadan bu dosyada yuklenir (OpenGL 1.5 cekirdek islevleri).
+//==========================================================================
+#ifndef GL_ARRAY_BUFFER
+#define GL_ARRAY_BUFFER 0x8892
+#define GL_ELEMENT_ARRAY_BUFFER 0x8893
+#define GL_STATIC_DRAW 0x88E4
+#endif
+
+typedef void (APIENTRY* GenBuffersFn)(GLsizei count, GLuint* buffers);
+typedef void (APIENTRY* BindBufferFn)(GLenum target, GLuint buffer);
+typedef void (APIENTRY* BufferDataFn)(GLenum target, ptrdiff_t size, const void* data, GLenum usage);
+typedef void (APIENTRY* DeleteBuffersFn)(GLsizei count, const GLuint* buffers);
+typedef void (APIENTRY* ClientActiveTextureFn)(GLenum texture);
+
+GenBuffersFn g_glGenBuffers = nullptr;
+BindBufferFn g_glBindBuffer = nullptr;
+BufferDataFn g_glBufferData = nullptr;
+DeleteBuffersFn g_glDeleteBuffers = nullptr;
+ClientActiveTextureFn g_glClientActiveTexture = nullptr;   // yoksa varsayilan doku birimi 0 kabul edilir
+
+// Bazi suruculer basarisizlikta 0 yerine 1, 2, 3 veya -1 dondurur.
+template <typename T>
+bool LoadProc(T& target, const char* name) {
+    const uintptr_t address = reinterpret_cast<uintptr_t>(wglGetProcAddress(name));
+    if (address <= 3 || address == static_cast<uintptr_t>(-1)) {
+        target = nullptr;
+        return false;
+    }
+    target = reinterpret_cast<T>(address);
+    return true;
+}
+
+bool LoadBufferFunctions() {
+    static bool tried = false;
+    static bool available = false;
+    if (tried) return available;
+    tried = true;
+
+    bool ok = true;
+    ok &= LoadProc(g_glGenBuffers, "glGenBuffers");
+    ok &= LoadProc(g_glBindBuffer, "glBindBuffer");
+    ok &= LoadProc(g_glBufferData, "glBufferData");
+    ok &= LoadProc(g_glDeleteBuffers, "glDeleteBuffers");
+    LoadProc(g_glClientActiveTexture, "glClientActiveTexture");
+    available = ok;
+    return available;
+}
+
+//==========================================================================
+// Sabitler
+//==========================================================================
+constexpr int kMaxMissingTextureLogs = 16;          // yuklemede eksik doku icin en cok kac uyari satiri yazilir
+constexpr float kDefaultTextureSize = 64.0f;        // doku bulunamazsa UV'yi bolen boyut (texel)
+constexpr int kInt8NormalMax = 127;                 // int8 normalin en buyuk degeri
+constexpr uint32_t kLiquidTypeBits = 0x7;           // malzeme bayragindaki sivi turu alani: 3 bit (0 yok, 1 su, 2 asit, 3 lav, 4 kan)
+
+// Sivi malzemelerin gorunumu (BSPMapRenderer'daki degerlerle ayni).
+struct LiquidParams {
+    float alpha;
+    float speed;        // dalga ve kayma hizi carpani
+    float warp;         // dalga genligi (doku koordinati biriminde)
+    float glow;         // nabiz atan ek parlaklik
+    float tint[3];
+    bool translucent;
+};
+
+const LiquidParams& LiquidParamsFor(int liquid) {
+    static const LiquidParams water = { 0.72f, 1.00f, 0.025f, 0.00f, { 0.85f, 0.95f, 1.00f }, true };
+    static const LiquidParams acid = { 0.88f, 0.70f, 0.030f, 0.15f, { 0.90f, 1.00f, 0.70f }, true };
+    static const LiquidParams lava = { 1.00f, 0.35f, 0.045f, 0.35f, { 1.00f, 0.90f, 0.80f }, false };
+    static const LiquidParams blood = { 0.92f, 0.45f, 0.020f, 0.05f, { 1.00f, 0.85f, 0.85f }, true };
+
+    switch (liquid) {
+    case 2: return acid;
+    case 3: return lava;
+    case 4: return blood;
+    default: return water;
+    }
+}
+
+// Ekran karti icin kose bicimi: 24 bayt (dosyadaki 36 baytlik kosenin cizime yeten kismi).
+struct GpuVertex {
+    float position[3];
+    int8_t normal[3];
+    int8_t pad;
+    float uv[2];
+};
+static_assert(sizeof(GpuVertex) == 24, "GpuVertex 24 bayt olmali");
+
+struct DrawItem {
+    uint32_t material = 0;
+    uint32_t batch = 0;
+    bool lit = false;       // bir dinamik isik bu parcaya ulasiyor: worldlit shader'i ile cizilir
+};
+
+bool DrawItemLess(const DrawItem& a, const DrawItem& b) {
+    if (a.lit != b.lit) return a.lit < b.lit;
+    if (a.material != b.material) return a.material < b.material;
+    return a.batch < b.batch;
+}
+
+// Yazarlik uzayi (Z yukari) -> motor uzayi (Y yukari).
+glm::vec3 ToEngine(double x, double y, double z) {
+    return glm::vec3(static_cast<float>(x), static_cast<float>(z), static_cast<float>(-y));
+}
+
+std::string MaterialName(const ylv::Material& material) {
+    size_t length = 0;
+    while (length < sizeof(material.name) && material.name[length] != '\0') ++length;
+    return std::string(material.name, length);
+}
+
+std::string BaseName(const std::string& name) {
+    const size_t slash = name.find_last_of("/\\");
+    return (slash == std::string::npos) ? name : name.substr(slash + 1);
+}
+
+//==========================================================================
+// Dinamik isik: worldlit shader'i (BSP yoluyla ayni uniform duzeni)
+//==========================================================================
+struct LightState {
+    ShaderProgram* shader = nullptr;    // nullptr: isik yok, FFP ile cizilir
+    std::vector<DynamicLights::Light> lights;
+};
+
+LightState BeginLights() {
+    LightState state;
+
+    static bool tried = false;
+    if (!tried) {
+        tried = true;
+        if (ShaderLibrary::Get("worldlit") == nullptr) ShaderLibrary::Load("worldlit");
+    }
+    if (!DynamicLights::IsEnabled()) return state;
+
+    ShaderProgram* shader = ShaderLibrary::Get("worldlit");
+    if (shader == nullptr) return state;
+
+    const glm::dmat4 view = renderer.GetViewMatrix();
+    const glm::vec3 eye = glm::vec3(glm::inverse(view)[3]);
+
+    state.lights = DynamicLights::GetNearest(eye);
+    if (state.lights.empty()) return state;
+
+    // Isik konumlari goz uzayina cevrilir: shader brush entity donusumu ya da ters matris gerektirmez.
+    constexpr int kMax = DynamicLights::MAX_SHADER_LIGHTS;
+    float positions[kMax * 4] = {};
+    float colors[kMax * 4] = {};
+    const int count = static_cast<int>(std::min<size_t>(state.lights.size(), kMax));
+
+    for (int i = 0; i < count; ++i) {
+        const DynamicLights::Light& light = state.lights[static_cast<size_t>(i)];
+        const glm::dvec4 eyePosition = view * glm::dvec4(glm::dvec3(light.position), 1.0);
+
+        positions[i * 4 + 0] = static_cast<float>(eyePosition.x);
+        positions[i * 4 + 1] = static_cast<float>(eyePosition.y);
+        positions[i * 4 + 2] = static_cast<float>(eyePosition.z);
+        positions[i * 4 + 3] = light.radius;
+
+        colors[i * 4 + 0] = light.color.r;
+        colors[i * 4 + 1] = light.color.g;
+        colors[i * 4 + 2] = light.color.b;
+    }
+
+    shader->Bind();
+    shader->SetInt("uDiffuse", 0);
+    shader->SetInt("uLightmap", 1);
+    shader->SetInt("uHasLightmap", 0);      // .ylv M1'de lightmap yok: shader sabit 0.5 * 2 = tam parlak kullanir
+    shader->SetInt("uLightCount", count);
+    shader->SetVec4Array("uLightPos", positions, kMax);
+    shader->SetVec4Array("uLightColor", colors, kMax);
+    ShaderProgram::Unbind();
+
+    state.shader = shader;
+    return state;
+}
+
+// Isik kuresi parca sinir kutusuna degiyor mu?
+bool ChunkTouchedByLights(const glm::vec3& mins, const glm::vec3& maxs, const std::vector<DynamicLights::Light>& lights) {
+    for (const DynamicLights::Light& light : lights) {
+        const glm::vec3 closest = glm::clamp(light.position, mins, maxs);
+        const glm::vec3 delta = light.position - closest;
+        if (glm::dot(delta, delta) < light.radius * light.radius) return true;
+    }
+    return false;
+}
+
+}  // namespace
+
+//==========================================================================
+// Yukleme
+//==========================================================================
+bool YlvRenderer::Fail(const std::string& message) {
+    Unload();
+    m_lastError = message;
+    return false;
+}
+
+void YlvRenderer::Unload() {
+    for (GLuint texture : m_textures) {
+        if (texture != 0) glDeleteTextures(1, &texture);
+    }
+    m_textures.clear();
+
+    if (g_glDeleteBuffers != nullptr) {
+        if (m_vertexBuffer != 0) g_glDeleteBuffers(1, &m_vertexBuffer);
+        if (m_indexBuffer != 0) g_glDeleteBuffers(1, &m_indexBuffer);
+    }
+    m_vertexBuffer = 0;
+    m_indexBuffer = 0;
+
+    m_materials.clear();
+    m_batches.clear();
+    m_chunks.clear();
+    m_models.clear();
+    m_wads.clear();
+    m_loaded = false;
+}
+
+bool YlvRenderer::LoadTgaTexture(const std::string& name, GLuint& texture, int& width, int& height) {
+    const std::vector<uint8_t> bytes = vfs.ReadFile("textures/" + name + ".tga");
+    if (bytes.empty()) return false;
+
+    std::vector<uint8_t> pixels;
+    int w = 0, h = 0;
+    if (!LoadTGAFromMemory(bytes, pixels, w, h) || w <= 0 || h <= 0) return false;
+
+    texture = CreateGLTextureFromRGBA(pixels, w, h);
+    if (texture == 0) return false;
+
+    m_textures.insert(texture);
+    width = w;
+    height = h;
+    return true;
+}
+
+// Haritanin "wad" anahtarindaki WAD'lari yukler (BSP yoluyla ayni mantik). Not: WadFile, icindeki
+// butun dokulari yukleme aninda cozer; bu yuzden yalnizca TGA'da bulunamayan malzeme varsa cagrilir.
+void YlvRenderer::LoadWads(const std::string& entityText) {
+    size_t position = entityText.find("\"wad\"");
+    if (position == std::string::npos) return;
+    position = entityText.find('"', position + 5);
+    if (position == std::string::npos) return;
+    const size_t end = entityText.find('"', position + 1);
+    if (end == std::string::npos) return;
+
+    std::stringstream list(entityText.substr(position + 1, end - position - 1));
+    std::string token;
+    static const char* const kDirectories[] = { "map/", "wads/", "textures/", "" };
+
+    while (std::getline(list, token, ';')) {
+        if (token.empty()) continue;
+        const std::string filename = BaseName(token);
+
+        for (const char* directory : kDirectories) {
+            const std::vector<uint8_t> buffer = vfs.ReadFile(std::string(directory) + filename);
+            if (buffer.empty()) continue;
+
+            WadFile wad;
+            if (wad.LoadFromMemory(buffer)) {
+                m_wads.push_back(std::move(wad));
+                break;
+            }
+        }
+    }
+}
+
+void YlvRenderer::BuildMaterials(const std::vector<ylv::Material>& materials, const std::string& entityText,
+    std::vector<glm::vec2>& textureSizes) {
+
+    m_materials.assign(materials.size(), GpuMaterial());
+    textureSizes.assign(materials.size(), glm::vec2(kDefaultTextureSize));
+
+    std::vector<size_t> unresolved;
+    for (size_t i = 0; i < materials.size(); ++i) {
+        const uint32_t flags = materials[i].flags;
+        GpuMaterial& material = m_materials[i];
+
+        material.drawn = (flags & (ylv::kMaterialSky | ylv::kMaterialNoDraw)) == 0;
+        material.masked = (flags & ylv::kMaterialMasked) != 0;
+        material.liquid = static_cast<int>((flags >> ylv::kMaterialLiquidShift) & kLiquidTypeBits);
+        if (!material.drawn) continue;
+
+        int width = 0, height = 0;
+        if (LoadTgaTexture(MaterialName(materials[i]), material.texture, width, height)) {
+            textureSizes[i] = glm::vec2(static_cast<float>(width), static_cast<float>(height));
+        }
+        else {
+            unresolved.push_back(i);
+        }
+    }
+
+    if (unresolved.empty()) return;
+
+    // TGA'da bulunamayanlar: haritanin WAD'lari.
+    LoadWads(entityText);
+
+    int missing = 0;
+    for (size_t i : unresolved) {
+        const std::string name = MaterialName(materials[i]);
+        const std::string baseName = BaseName(name);
+        GpuMaterial& material = m_materials[i];
+
+        for (const WadFile& wad : m_wads) {
+            int width = 0, height = 0;
+            std::string found = name;
+            GLuint texture = wad.GetTexture(name, &width, &height);
+            if (texture == 0 && baseName != name) {
+                found = baseName;
+                texture = wad.GetTexture(baseName, &width, &height);
+            }
+            if (texture == 0) continue;
+
+            material.texture = texture;
+            if (wad.IsMasked(found)) material.masked = true;
+            if (width > 0 && height > 0) textureSizes[i] = glm::vec2(static_cast<float>(width), static_cast<float>(height));
+            m_textures.insert(texture);
+            break;
+        }
+
+        if (material.texture == 0) {
+            ++missing;
+            if (missing <= kMaxMissingTextureLogs) {
+                Console::Log("WARNING-> YLV: doku bulunamadi (textures/" + name + ".tga ve WAD'larda yok): " + name);
+            }
+        }
+    }
+    if (missing > kMaxMissingTextureLogs) {
+        Console::Log("WARNING-> YLV: ayrica " + std::to_string(missing - kMaxMissingTextureLogs) + " eksik doku daha (magenta cizilecek)");
+    }
+}
+
+bool YlvRenderer::BuildGeometry(const ylv::LoadedMap& map, const std::vector<glm::vec2>& textureSizes) {
+    // Koseler: parca-yerel konum + parca origin'i (cift duyarlikla) -> motor uzayinda mutlak konum.
+    std::vector<GpuVertex> vertices(map.vertices.size());
+    for (const ylv::Chunk& chunk : map.chunks) {
+        for (uint32_t i = 0; i < chunk.vertexCount; ++i) {
+            const size_t index = static_cast<size_t>(chunk.firstVertex) + i;
+            if (index >= vertices.size()) return false;
+
+            const ylv::Vertex& source = map.vertices[index];
+            GpuVertex& target = vertices[index];
+
+            const glm::vec3 position = ToEngine(
+                static_cast<double>(chunk.origin[0]) + source.position[0],
+                static_cast<double>(chunk.origin[1]) + source.position[1],
+                static_cast<double>(chunk.origin[2]) + source.position[2]);
+            target.position[0] = position.x;
+            target.position[1] = position.y;
+            target.position[2] = position.z;
+
+            // Normal de ayni eksen degisiminden gecer: (x, y, z) -> (x, z, -y). -128 olamaz (derleyici +-127 yazar), yine de guvenli.
+            const int ny = source.normal[1];
+            target.normal[0] = source.normal[0];
+            target.normal[1] = source.normal[2];
+            target.normal[2] = static_cast<int8_t>(ny == -128 ? kInt8NormalMax : -ny);
+            target.pad = 0;
+
+            target.uv[0] = source.uv[0];
+            target.uv[1] = source.uv[1];
+        }
+    }
+
+    // UV'ler dosyada texel birimindedir: doku boyutuna bolunerek normallestirilir. Her kose tek bir
+    // grubun malzemesine aittir; yine de ayni kose iki kez bolunmesin diye isaretlenir.
+    std::vector<uint8_t> normalized(vertices.size(), 0);
+    for (const ylv::Batch& batch : map.batches) {
+        if (batch.material >= textureSizes.size()) return false;
+        const glm::vec2 size = textureSizes[batch.material];
+
+        for (uint32_t i = 0; i < batch.indexCount; ++i) {
+            const size_t indexPosition = static_cast<size_t>(batch.firstIndex) + i;
+            if (indexPosition >= map.indices.size()) return false;
+
+            const uint32_t vertex = map.indices[indexPosition];
+            if (vertex >= vertices.size() || normalized[vertex]) continue;
+            vertices[vertex].uv[0] /= size.x;
+            vertices[vertex].uv[1] /= size.y;
+            normalized[vertex] = 1;
+        }
+    }
+
+    // Gruplar, parcalar, modeller (motor uzayinda sinir kutulariyla).
+    m_batches.reserve(map.batches.size());
+    for (const ylv::Batch& batch : map.batches) {
+        GpuBatch gpu;
+        gpu.material = batch.material;
+        gpu.firstIndex = batch.firstIndex;
+        gpu.indexCount = batch.indexCount;
+        m_batches.push_back(gpu);
+    }
+
+    m_chunks.reserve(map.chunks.size());
+    for (const ylv::Chunk& chunk : map.chunks) {
+        GpuChunk gpu;
+        gpu.mins = ToEngine(chunk.mins[0], chunk.maxs[1], chunk.mins[2]);   // y ekseni isaret degistirdigi icin min/max yer degistirir
+        gpu.maxs = ToEngine(chunk.maxs[0], chunk.mins[1], chunk.maxs[2]);
+        gpu.firstBatch = chunk.firstBatch;
+        gpu.batchCount = chunk.batchCount;
+        m_chunks.push_back(gpu);
+    }
+
+    m_models.reserve(map.models.size());
+    for (const ylv::Model& model : map.models) {
+        GpuModel gpu;
+        gpu.mins = ToEngine(model.mins[0], model.maxs[1], model.mins[2]);
+        gpu.maxs = ToEngine(model.maxs[0], model.mins[1], model.maxs[2]);
+        gpu.firstChunk = model.firstChunk;
+        gpu.chunkCount = model.chunkCount;
+        m_models.push_back(gpu);
+    }
+
+    // GPU'ya yukleme.
+    if (!vertices.empty() && !map.indices.empty()) {
+        g_glGenBuffers(1, &m_vertexBuffer);
+        g_glBindBuffer(GL_ARRAY_BUFFER, m_vertexBuffer);
+        g_glBufferData(GL_ARRAY_BUFFER, static_cast<ptrdiff_t>(vertices.size() * sizeof(GpuVertex)), vertices.data(), GL_STATIC_DRAW);
+
+        g_glGenBuffers(1, &m_indexBuffer);
+        g_glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, m_indexBuffer);
+        g_glBufferData(GL_ELEMENT_ARRAY_BUFFER, static_cast<ptrdiff_t>(map.indices.size() * sizeof(uint32_t)), map.indices.data(), GL_STATIC_DRAW);
+
+        g_glBindBuffer(GL_ARRAY_BUFFER, 0);
+        g_glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+    }
+    return true;
+}
+
+bool YlvRenderer::LoadFromMemory(const std::vector<uint8_t>& data) {
+    Unload();
+    m_lastError.clear();
+
+    if (!LoadBufferFunctions()) return Fail("VBO destegi yok (OpenGL 1.5 gerekir)");
+
+    ylv::LoadOptions options;
+    ylv::File file;
+    std::string error;
+    if (!file.LoadFromMemory(data, options, error)) return Fail(error);
+
+    ylv::LoadedMap map;
+    if (!ylv::LoadMapData(file, map, error)) return Fail(error);
+
+    std::vector<glm::vec2> textureSizes;
+    BuildMaterials(map.materials, map.entities, textureSizes);
+
+    if (!BuildGeometry(map, textureSizes)) return Fail("harita geometrisi tutarsiz (indeks araligi)");
+
+    m_loaded = true;
+    Console::Log("YLV render: " + std::to_string(map.chunks.size()) + " parca, " + std::to_string(map.batches.size()) + " grup, "
+        + std::to_string(map.vertices.size()) + " kose, " + std::to_string(map.indices.size() / 3) + " ucgen, "
+        + std::to_string(map.materials.size()) + " malzeme");
+    return true;
+}
+
+//==========================================================================
+// Cizim
+//==========================================================================
+void YlvRenderer::BeginArrays() const {
+    g_glBindBuffer(GL_ARRAY_BUFFER, m_vertexBuffer);
+    g_glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, m_indexBuffer);
+
+    if (g_glClientActiveTexture != nullptr) g_glClientActiveTexture(GL_TEXTURE0);
+    glEnableClientState(GL_VERTEX_ARRAY);
+    glEnableClientState(GL_NORMAL_ARRAY);
+    glEnableClientState(GL_TEXTURE_COORD_ARRAY);
+
+    // Tampon bagliyken pointer parametresi tampon icindeki bayt kaymasidir.
+    glVertexPointer(3, GL_FLOAT, sizeof(GpuVertex), reinterpret_cast<const void*>(static_cast<uintptr_t>(offsetof(GpuVertex, position))));
+    glNormalPointer(GL_BYTE, sizeof(GpuVertex), reinterpret_cast<const void*>(static_cast<uintptr_t>(offsetof(GpuVertex, normal))));
+    glTexCoordPointer(2, GL_FLOAT, sizeof(GpuVertex), reinterpret_cast<const void*>(static_cast<uintptr_t>(offsetof(GpuVertex, uv))));
+
+    // Lightmap birimi kapali; ana birim dokuyla carpar.
+    if (glActiveTexture_) {
+        glActiveTexture_(GL_TEXTURE1);
+        glDisable(GL_TEXTURE_2D);
+        glActiveTexture_(GL_TEXTURE0);
+    }
+    glEnable(GL_TEXTURE_2D);
+    glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+    glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
+}
+
+void YlvRenderer::EndArrays() const {
+    glDisableClientState(GL_TEXTURE_COORD_ARRAY);
+    glDisableClientState(GL_NORMAL_ARRAY);
+    glDisableClientState(GL_VERTEX_ARRAY);
+    g_glBindBuffer(GL_ARRAY_BUFFER, 0);
+    g_glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+
+    glBindTexture(GL_TEXTURE_2D, 0);
+    glDisable(GL_TEXTURE_2D);
+    glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
+}
+
+void YlvRenderer::DrawModel(const GpuModel& model, const Frustum* frustum, const glm::dvec3& offset, bool allowLights) const {
+    RenderStats::FrameCounters& stats = RenderStats::Counters();
+
+    LightState lights;
+    if (allowLights) lights = BeginLights();
+
+    // Bu karenin cizim listeleri (tek cizim ipligi: tekrar kullanilir, bellek ayirma tekrarlanmaz).
+    static std::vector<DrawItem> opaque, masked, liquids;
+    opaque.clear();
+    masked.clear();
+    liquids.clear();
+
+    stats.cellsTotal += static_cast<int>(model.chunkCount);
+
+    for (uint32_t c = 0; c < model.chunkCount; ++c) {
+        const size_t chunkIndex = static_cast<size_t>(model.firstChunk) + c;
+        if (chunkIndex >= m_chunks.size()) break;
+        const GpuChunk& chunk = m_chunks[chunkIndex];
+
+        if (frustum != nullptr && !frustum->IntersectsAABB(glm::dvec3(chunk.mins) + offset, glm::dvec3(chunk.maxs) + offset)) continue;
+        ++stats.cellsVisible;
+
+        const bool lit = (lights.shader != nullptr) && ChunkTouchedByLights(chunk.mins, chunk.maxs, lights.lights);
+
+        for (uint32_t b = 0; b < chunk.batchCount; ++b) {
+            const size_t batchIndex = static_cast<size_t>(chunk.firstBatch) + b;
+            if (batchIndex >= m_batches.size()) break;
+
+            const GpuBatch& batch = m_batches[batchIndex];
+            if (batch.material >= m_materials.size() || batch.indexCount == 0) continue;
+            const GpuMaterial& material = m_materials[batch.material];
+            if (!material.drawn) continue;
+
+            DrawItem item;
+            item.material = batch.material;
+            item.batch = static_cast<uint32_t>(batchIndex);
+            item.lit = lit;
+
+            if (material.liquid != 0) liquids.push_back(item);
+            else if (material.masked) masked.push_back(item);
+            else opaque.push_back(item);
+        }
+    }
+
+    std::sort(opaque.begin(), opaque.end(), DrawItemLess);
+    std::sort(masked.begin(), masked.end(), DrawItemLess);
+    std::sort(liquids.begin(), liquids.end(), DrawItemLess);
+
+    // Bir malzemeyi baglar: dokusu yoksa magenta.
+    auto bindMaterial = [&](uint32_t materialIndex) {
+        const GpuMaterial& material = m_materials[materialIndex];
+        if (material.texture == 0) {
+            glDisable(GL_TEXTURE_2D);
+            glColor4f(1.0f, 0.0f, 1.0f, 1.0f);
+        }
+        else {
+            glEnable(GL_TEXTURE_2D);
+            glBindTexture(GL_TEXTURE_2D, material.texture);
+            glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
+            ++stats.textureBinds;
+        }
+    };
+
+    auto drawBatch = [&](const DrawItem& item) {
+        const GpuBatch& batch = m_batches[item.batch];
+        glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(batch.indexCount), GL_UNSIGNED_INT,
+            reinterpret_cast<const void*>(static_cast<uintptr_t>(batch.firstIndex) * sizeof(uint32_t)));
+        ++stats.drawCalls;
+        stats.triangles += static_cast<int>(batch.indexCount / 3);
+    };
+
+    // Opak ve maskeli gruplar: malzemeye gore siralidir, doku yalnizca malzeme degisince baglanir.
+    auto drawList = [&](const std::vector<DrawItem>& items, bool alphaTest) {
+        if (items.empty()) return;
+
+        if (alphaTest) {
+            glEnable(GL_ALPHA_TEST);
+            glAlphaFunc(GL_GREATER, 0.5f);
+            glEnable(GL_BLEND);
+            glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        }
+
+        bool shaderOn = false;
+        bool haveMaterial = false;
+        uint32_t currentMaterial = 0;
+
+        for (const DrawItem& item : items) {
+            if (item.lit != shaderOn) {
+                if (item.lit) lights.shader->Bind();
+                else ShaderProgram::Unbind();
+                shaderOn = item.lit;
+                ++stats.shaderSwitches;
+            }
+            if (!haveMaterial || item.material != currentMaterial) {
+                bindMaterial(item.material);
+                currentMaterial = item.material;
+                haveMaterial = true;
+            }
+            drawBatch(item);
+        }
+
+        if (shaderOn) ShaderProgram::Unbind();
+        if (alphaTest) {
+            glDisable(GL_ALPHA_TEST);
+            glDisable(GL_BLEND);
+        }
+    };
+
+    drawList(opaque, false);
+    drawList(masked, true);
+
+    // Sivilar opak geometriden sonra, water shader'i ile. Shader yoksa duz (kaymasiz) cizilir.
+    if (!liquids.empty()) {
+        static bool waterTried = false;
+        if (!waterTried) {
+            waterTried = true;
+            if (ShaderLibrary::Get("water") == nullptr) ShaderLibrary::Load("water");
+        }
+        ShaderProgram* water = ShaderLibrary::Get("water");
+        const float time = static_cast<float>(SDL_GetTicks()) * 0.001f;
+
+        glDisable(GL_ALPHA_TEST);
+        if (water != nullptr) {
+            water->Bind();
+            water->SetInt("uTexture", 0);
+            water->SetFloat("uTime", time);
+        }
+
+        int currentLiquid = 0;
+        bool haveMaterial = false;
+        uint32_t currentMaterial = 0;
+
+        for (const DrawItem& item : liquids) {
+            const GpuMaterial& material = m_materials[item.material];
+
+            if (water != nullptr && material.liquid != currentLiquid) {
+                const LiquidParams& params = LiquidParamsFor(material.liquid);
+                water->SetFloat("uAlpha", params.alpha);
+                water->SetFloat("uSpeed", params.speed);
+                water->SetFloat("uWarp", params.warp);
+                water->SetFloat("uGlow", params.glow);
+                water->SetVec3("uTint", params.tint[0], params.tint[1], params.tint[2]);
+
+                if (params.translucent) {
+                    glEnable(GL_BLEND);
+                    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+                    glDepthMask(GL_FALSE);      // saydam sivi derinlige yazmaz; alttaki geometri gorunur
+                }
+                else {
+                    glDisable(GL_BLEND);
+                    glDepthMask(GL_TRUE);
+                }
+                currentLiquid = material.liquid;
+            }
+
+            if (!haveMaterial || item.material != currentMaterial) {
+                bindMaterial(item.material);
+                currentMaterial = item.material;
+                haveMaterial = true;
+            }
+            drawBatch(item);
+        }
+
+        glDepthMask(GL_TRUE);
+        glDisable(GL_BLEND);
+        if (water != nullptr) ShaderProgram::Unbind();
+    }
+}
+
+void YlvRenderer::RenderWorld(const Frustum& frustum) const {
+    if (!m_loaded || m_vertexBuffer == 0 || m_models.empty()) return;
+
+    BeginArrays();
+    DrawModel(m_models[0], &frustum, glm::dvec3(0.0), true);
+    EndArrays();
+}
+
+void YlvRenderer::RenderBrushEntities(const std::vector<Entity>& entities, const Frustum& frustum) const {
+    if (!m_loaded || m_vertexBuffer == 0) return;
+
+    bool arraysActive = false;
+    for (const Entity& entity : entities) {
+        const std::string* modelKey = entity.Get(EntityKeys::Model);
+        if (modelKey == nullptr || modelKey->size() < 2 || (*modelKey)[0] != '*') continue;
+
+        const long modelIndex = std::strtol(modelKey->c_str() + 1, nullptr, 10);
+        if (modelIndex <= 0 || modelIndex >= static_cast<long>(m_models.size())) continue;
+        const GpuModel& model = m_models[static_cast<size_t>(modelIndex)];
+        if (model.chunkCount == 0) continue;
+
+        // Entity origin'i dosyadaki yazarlik uzayinda yazilidir: motor uzayina cevrilip modele eklenir.
+        glm::dvec3 origin(0.0);
+        if (const std::string* originKey = entity.Get(EntityKeys::Origin)) {
+            double x = 0.0, y = 0.0, z = 0.0;
+            std::istringstream stream(*originKey);
+            stream >> x >> y >> z;
+            origin = glm::dvec3(x, z, -y);
+        }
+
+        if (!frustum.IntersectsAABB(glm::dvec3(model.mins) + origin, glm::dvec3(model.maxs) + origin)) continue;
+
+        if (!arraysActive) {
+            BeginArrays();
+            arraysActive = true;
+        }
+        ++RenderStats::Counters().brushModelsDrawn;
+
+        glPushMatrix();
+        glTranslated(origin.x, origin.y, origin.z);
+        DrawModel(model, nullptr, origin, false);   // brush entity'ler dinamik isik almaz (BSP yoluyla ayni)
+        glPopMatrix();
+    }
+    if (arraysActive) EndArrays();
+}

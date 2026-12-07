@@ -40,8 +40,10 @@
     <ClInclude Include="VFSypak.h" />
     <ClInclude Include="viewsetup.h" />
     <ClInclude Include="WadFile.h" />
+    <ClInclude Include="YLVCollision.h" />
     <ClInclude Include="YLVFile.h" />
     <ClInclude Include="YLVFormat.h" />
+    <ClInclude Include="YlvMap.h" />
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="..\extern\miniz\miniz.c" />
@@ -55,7 +57,9 @@
     <ClCompile Include="TGALoader.cpp" />
     <ClCompile Include="VFSypak.cpp" />
     <ClCompile Include="WadFile.cpp" />
+    <ClCompile Include="YLVCollision.cpp" />
     <ClCompile Include="YLVFile.cpp" />
+    <ClCompile Include="YlvMap.cpp" />
   </ItemGroup>
   <PropertyGroup Label="Globals">
     <VCProjectVersion>18.0</VCProjectVersion>

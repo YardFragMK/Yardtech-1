@@ -77,6 +77,13 @@ namespace {
             g_sums.textureBinds / frames, g_sums.shaderSwitches / frames,
             g_sums.cellsVisible / frames, g_sums.cellsTotal / frames, g_sums.brushModels / frames);
         Console::Log(line);
+
+        // Kamera konumu ve bakis yonu (motor uzayi): ayni noktada onceki/sonraki olcumu karsilastirmak icin.
+        const glm::dmat4 cameraToWorld = glm::inverse(renderer.GetViewMatrix());
+        std::snprintf(line, sizeof(line), "r_stats: kamera (%.1f %.1f %.1f) bakis (%.2f %.2f %.2f)",
+            cameraToWorld[3].x, cameraToWorld[3].y, cameraToWorld[3].z,
+            -cameraToWorld[2].x, -cameraToWorld[2].y, -cameraToWorld[2].z);
+        Console::Log(line);
     }
 
     // "r_stats [kare] [finish]" : sayi kare sayisidir, "finish" glFinish modunu acar.

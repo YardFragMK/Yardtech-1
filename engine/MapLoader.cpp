@@ -1,9 +1,11 @@
 #include "MapLoader.h"
 #include "BSPMap.h"
 #include "BSPMapRenderer.h"
+#include "YlvMap.h"
+#include "YlvRenderer.h"
+#include "World.h"
 #include "Logger.h"
 #include "Skybox.h"
-#include "World.h"
 #include "renderer/RenderStats.h"
 #include <SDL.h>
 
@@ -13,6 +15,11 @@ namespace {
         const uint64_t now = SDL_GetPerformanceCounter();
         return static_cast<double>(now - startCounter) * 1000.0 / static_cast<double>(SDL_GetPerformanceFrequency());
     }
+
+    // .ylv harita nesneleri: BSP yolundaki g_Map / g_MapRenderer'in karsiliklari. Uygulama omru boyunca
+    // yasarlar; World() / MapRenderer() etkin olani gosterir.
+    YlvMap g_ylvMap;
+    YlvRenderer g_ylvRenderer;
 }
 
 bool LoadMap(const std::string& bspPath) {
@@ -27,7 +34,7 @@ bool LoadMap(const std::string& bspPath) {
         return false;
     }
 
-    SetActiveWorld(nullptr, nullptr);   // BSP30 varsayilanina don (ileride baska bicimler buradan secilir)
+    SetActiveWorld(nullptr, nullptr);
     g_Skybox.Load(g_Map.GetSkyName());
     return true;
 }
@@ -52,8 +59,39 @@ bool LoadMapFromMemory(const std::vector<uint8_t>& bspData, const std::string& m
     }
     const double renderMs = MillisecondsSince(renderStart);
 
-    SetActiveWorld(nullptr, nullptr);   // BSP30 varsayilanina don (ileride baska bicimler buradan secilir)
+    // BSP etkin harita olur; onceki bir .ylv haritasinin GL kaynaklari (tampon, doku) serbest birakilir.
+    SetActiveWorld(nullptr, nullptr);
+    g_ylvRenderer.Unload();
+
     g_Skybox.Load(g_Map.GetSkyName());
+    RenderStats::RecordLoadTimes(mapName, collisionMs, renderMs);
+    return true;
+}
+
+bool LoadYlvMapFromMemory(const std::vector<uint8_t>& ylvData, const std::string& mapName) {
+    if (ylvData.empty()) {
+        Logger::error("YLV verisi bos, harita yuklenemedi: " + mapName);
+        return false;
+    }
+
+    const uint64_t collisionStart = SDL_GetPerformanceCounter();
+    if (!g_ylvMap.LoadFromMemory(ylvData)) {
+        Logger::error("YLV yuklenemedi (collision): " + mapName + ": " + g_ylvMap.GetLastError());
+        return false;
+    }
+    const double collisionMs = MillisecondsSince(collisionStart);
+
+    const uint64_t renderStart = SDL_GetPerformanceCounter();
+    if (!g_ylvRenderer.LoadFromMemory(ylvData)) {
+        Logger::error("YLV yuklenemedi (render): " + mapName + ": " + g_ylvRenderer.GetLastError());
+        return false;
+    }
+    const double renderMs = MillisecondsSince(renderStart);
+
+    // Her iki taraf da basariyla yuklendiyse etkin harita .ylv olur.
+    SetActiveWorld(&g_ylvMap, &g_ylvRenderer);
+
+    g_Skybox.Load(g_ylvMap.GetSkyName());
     RenderStats::RecordLoadTimes(mapName, collisionMs, renderMs);
     return true;
 }
