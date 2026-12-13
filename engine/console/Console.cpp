@@ -38,7 +38,7 @@ static bool RequireSingleplayer(const std::string& cmdName) {
 }
 
 void Console::Init() {
-    Log("Yardtech-1 version: alpha 0.64");
+    Log("Yardtech-1 version: alpha 0.67");
     Log("=============================");
 }
 

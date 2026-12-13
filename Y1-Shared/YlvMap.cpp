@@ -6,45 +6,45 @@
 
 namespace {
 
-// Motor uzayi (Y yukari) <-> yazarlik uzayi (Z yukari): BSPMap::ConvertToBSP / ConvertToEngine ile ayni.
-glm::vec3 ToAuthoring(const glm::vec3& engine) { return glm::vec3(engine.x, -engine.z, engine.y); }
-glm::vec3 ToEngine(const glm::vec3& authoring) { return glm::vec3(authoring.x, authoring.z, -authoring.y); }
+    // Motor uzayi (Y yukari) <-> yazarlik uzayi (Z yukari): BSPMap::ConvertToBSP / ConvertToEngine ile ayni.
+    glm::vec3 ToAuthoring(const glm::vec3& engine) { return glm::vec3(engine.x, -engine.z, engine.y); }
+    glm::vec3 ToEngine(const glm::vec3& authoring) { return glm::vec3(authoring.x, authoring.z, -authoring.y); }
 
-// Oyuncu kutulari (yazarlik uzayi, merkeze gore yari boyutlar). GoldSrc hull 1/2/3 ile ayni.
-constexpr float kHullStandHalfXY = 16.0f;     // ayakta: yatay yari boyut (birim)
-constexpr float kHullStandHalfZ = 36.0f;      // ayakta: dikey yari boyut (birim)
-constexpr float kHullLargeHalf = 32.0f;       // buyuk (hull 2): her eksende yari boyut (birim)
-constexpr float kHullCrouchHalfZ = 18.0f;     // comelme: dikey yari boyut (birim)
+    // Oyuncu kutulari (yazarlik uzayi, merkeze gore yari boyutlar). GoldSrc hull 1/2/3 ile ayni.
+    constexpr float kHullStandHalfXY = 16.0f;     // ayakta: yatay yari boyut (birim)
+    constexpr float kHullStandHalfZ = 36.0f;      // ayakta: dikey yari boyut (birim)
+    constexpr float kHullLargeHalf = 32.0f;       // buyuk (hull 2): her eksende yari boyut (birim)
+    constexpr float kHullCrouchHalfZ = 18.0f;     // comelme: dikey yari boyut (birim)
 
-struct HullBox {
-    glm::vec3 mins;
-    glm::vec3 maxs;
-    uint32_t mask;      // hangi brush icerikleri bu kutuyu durdurur
-};
+    struct HullBox {
+        glm::vec3 mins;
+        glm::vec3 maxs;
+        uint32_t mask;      // hangi brush icerikleri bu kutuyu durdurur
+    };
 
-HullBox HullForIndex(int hullIndex) {
-    const uint32_t pointMask = ylv::kContentsSolid;                                  // nokta (mermi, isin): yalnizca katı
-    const uint32_t playerMask = ylv::kContentsSolid | ylv::kContentsPlayerClip;      // oyuncu kutulari: katı + oyuncu clip
+    HullBox HullForIndex(int hullIndex) {
+        const uint32_t pointMask = ylv::kContentsSolid;                                  // nokta (mermi, isin): yalnizca katı
+        const uint32_t playerMask = ylv::kContentsSolid | ylv::kContentsPlayerClip;      // oyuncu kutulari: katı + oyuncu clip
 
-    switch (hullIndex) {
-    case 0: return { glm::vec3(0.0f), glm::vec3(0.0f), pointMask };
-    case 2: return { glm::vec3(-kHullLargeHalf), glm::vec3(kHullLargeHalf), playerMask };
-    case 3: return { glm::vec3(-kHullStandHalfXY, -kHullStandHalfXY, -kHullCrouchHalfZ), glm::vec3(kHullStandHalfXY, kHullStandHalfXY, kHullCrouchHalfZ), playerMask };
-    default: return { glm::vec3(-kHullStandHalfXY, -kHullStandHalfXY, -kHullStandHalfZ), glm::vec3(kHullStandHalfXY, kHullStandHalfXY, kHullStandHalfZ), playerMask };
+        switch (hullIndex) {
+        case 0: return { glm::vec3(0.0f), glm::vec3(0.0f), pointMask };
+        case 2: return { glm::vec3(-kHullLargeHalf), glm::vec3(kHullLargeHalf), playerMask };
+        case 3: return { glm::vec3(-kHullStandHalfXY, -kHullStandHalfXY, -kHullCrouchHalfZ), glm::vec3(kHullStandHalfXY, kHullStandHalfXY, kHullCrouchHalfZ), playerMask };
+        default: return { glm::vec3(-kHullStandHalfXY, -kHullStandHalfXY, -kHullStandHalfZ), glm::vec3(kHullStandHalfXY, kHullStandHalfXY, kHullStandHalfZ), playerMask };
+        }
     }
-}
 
-// Izlemeye katilmayan brush entity siniflari (BSP30 yoluyla ayni kural).
-bool IsNonSolidBrushClass(const std::string& classname) {
-    return classname == "func_illusionary" || classname.rfind("trigger_", 0) == 0;
-}
+    // Izlemeye katilmayan brush entity siniflari (BSP30 yoluyla ayni kural).
+    bool IsNonSolidBrushClass(const std::string& classname) {
+        return classname == "func_illusionary" || classname.rfind("trigger_", 0) == 0;
+    }
 
-glm::vec3 ClipVelocity(const glm::vec3& in, const glm::vec3& normal, float overbounce) {
-    const float backoff = glm::dot(in, normal) * overbounce;
-    const glm::vec3 out = in - normal * backoff;
-    if (glm::length(out) < 0.001f) return glm::vec3(0.0f);
-    return out;
-}
+    glm::vec3 ClipVelocity(const glm::vec3& in, const glm::vec3& normal, float overbounce) {
+        const float backoff = glm::dot(in, normal) * overbounce;
+        const glm::vec3 out = in - normal * backoff;
+        if (glm::length(out) < 0.001f) return glm::vec3(0.0f);
+        return out;
+    }
 
 }  // namespace
 

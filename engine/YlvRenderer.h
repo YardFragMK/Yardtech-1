@@ -12,11 +12,15 @@
 
 // .ylv haritasinin gorsel tarafi (BSPMapRenderer'in karsiligi). Tum geometri tek bir kose tamponuna
 // (VBO) ve tek bir indeks tamponuna (IBO) yuklenir; cizim, gorunen parcalarin (chunk) malzeme
-// gruplari icin glDrawElements ile yapilir. Gruplar malzemeye gore siralanir: doku degisimi ve
-// cizim cagrisi sayisi, yuz sayisina degil gorunen parca ve malzeme sayisina baglidir.
+// gruplari icin glDrawElements ile yapilir. Gruplar (lightmap sayfasi, malzeme) ciftine gore siralanir:
+// doku degisimi ve cizim cagrisi sayisi, yuz sayisina degil gorunen parca ve malzeme sayisina baglidir.
 //
 // Doku kaynagi (malzeme adi M icin): once VFS'te "textures/M.tga"; bulunamazsa haritanin "wad"
 // anahtarindaki WAD dosyalari (M, sonra yalnizca son yol bileseni). Hicbiri yoksa magenta cizilir.
+//
+// Lightmap: haritada LMAP lump'i varsa her sayfa bir GL dokusu olur ve ikinci doku biriminde dokuyla
+// carpilir (x2 overbright, BSP30 yoluyla ayni). Cok dokulama desteklenmiyorsa ya da harita lightmap'siz
+// derlendiyse yuzeyler tam parlak cizilir.
 //
 // Dosyadaki koordinatlar Z-yukaridir; yukleme sirasinda motor uzayina (x, z, -y) cevrilir.
 // Cizim yalnizca ana iplikte, GL baglami hazirken yapilir. Nesne yok edilirken GL cagrisi
@@ -46,7 +50,8 @@ private:
 
     struct GpuBatch {
         uint32_t material = 0;
-        uint32_t firstIndex = 0;    // genel indeks dizisinde
+        uint32_t page = 0xFFFFFFFFu;    // lightmap sayfasi; 0xFFFFFFFF: lightmap'siz
+        uint32_t firstIndex = 0;        // genel indeks dizisinde
         uint32_t indexCount = 0;
     };
 
@@ -66,7 +71,9 @@ private:
 
     bool Fail(const std::string& message);
     void BuildMaterials(const std::vector<ylv::Material>& materials, const std::string& entityText, std::vector<glm::vec2>& textureSizes);
+    void BuildLightmaps(const ylv::LightmapData& lightmaps);
     bool BuildGeometry(const ylv::LoadedMap& map, const std::vector<glm::vec2>& textureSizes);
+
     // failure: basarisizsa nedeni (hangi yollar denendi, dosya var mi, cozulebildi mi).
     bool LoadTgaTexture(const std::string& name, GLuint& texture, int& width, int& height, std::string& failure);
     int LoadWads(const std::string& entityText);     // yuklenen WAD sayisi
@@ -81,10 +88,12 @@ private:
     std::vector<GpuChunk> m_chunks;
     std::vector<GpuModel> m_models;
     std::vector<WadFile> m_wads;
-    std::set<GLuint> m_textures;    // bu nesnenin sahip oldugu tum doku adlari (Unload'da bir kez silinir)
+    std::vector<GLuint> m_lightmapTextures;     // sayfa basina bir doku
+    std::set<GLuint> m_textures;                // bu nesnenin sahip oldugu tum doku adlari (Unload'da bir kez silinir)
 
     GLuint m_vertexBuffer = 0;
     GLuint m_indexBuffer = 0;
+    bool m_lightmapsUsable = false;             // sayfalar yuklendi ve cok dokulama (birim 1) var
     std::string m_lastError;
     bool m_loaded = false;
 };

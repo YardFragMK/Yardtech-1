@@ -21,12 +21,14 @@
   <ItemGroup>
     <ClCompile Include="Compiler.cpp" />
     <ClCompile Include="Geometry.cpp" />
+    <ClCompile Include="LightBaker.cpp" />
     <ClCompile Include="main.cpp" />
     <ClCompile Include="YmpParser.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="Compiler.h" />
     <ClInclude Include="Geometry.h" />
+    <ClInclude Include="LightBaker.h" />
     <ClInclude Include="YmpParser.h" />
   </ItemGroup>
   <ItemGroup>

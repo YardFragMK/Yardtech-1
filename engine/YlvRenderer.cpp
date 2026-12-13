@@ -40,7 +40,7 @@ namespace {
     BindBufferFn g_glBindBuffer = nullptr;
     BufferDataFn g_glBufferData = nullptr;
     DeleteBuffersFn g_glDeleteBuffers = nullptr;
-    ClientActiveTextureFn g_glClientActiveTexture = nullptr;   // yoksa varsayilan doku birimi 0 kabul edilir
+    ClientActiveTextureFn g_glClientActiveTexture = nullptr;   // lightmap (ikinci doku birimi) icin gerekir
 
     YlvRenderer* g_activeRenderer = nullptr;   // "ylv_materials" komutunun gosterdigi nesne
 
@@ -79,6 +79,8 @@ namespace {
     constexpr float kDefaultTextureSize = 64.0f;        // doku bulunamazsa UV'yi bolen boyut (texel)
     constexpr int kInt8NormalMax = 127;                 // int8 normalin en buyuk degeri
     constexpr uint32_t kLiquidTypeBits = 0x7;           // malzeme bayragindaki sivi turu alani: 3 bit (0 yok, 1 su, 2 asit, 3 lav, 4 kan)
+    constexpr uint32_t kNoLightmapPage = 0xFFFFFFFFu;   // dosyadaki ylv::kNone ile ayni deger
+    constexpr float kLightmapOverbright = 2.0f;         // lightmap carpani: saklanan 128 = dokunun kendi rengi
 
     // Sivi malzemelerin gorunumu (BSPMapRenderer'daki degerlerle ayni).
     struct LiquidParams {
@@ -104,23 +106,27 @@ namespace {
         }
     }
 
-    // Ekran karti icin kose bicimi: 24 bayt (dosyadaki 36 baytlik kosenin cizime yeten kismi).
+    // Ekran karti icin kose bicimi: 32 bayt (dosyadaki 36 baytlik kosenin cizime yeten kismi).
     struct GpuVertex {
         float position[3];
         int8_t normal[3];
         int8_t pad;
         float uv[2];
+        float lightUv[2];
     };
-    static_assert(sizeof(GpuVertex) == 24, "GpuVertex 24 bayt olmali");
+    static_assert(sizeof(GpuVertex) == 32, "GpuVertex 32 bayt olmali");
 
     struct DrawItem {
         uint32_t material = 0;
+        uint32_t page = kNoLightmapPage;
         uint32_t batch = 0;
         bool lit = false;       // bir dinamik isik bu parcaya ulasiyor: worldlit shader'i ile cizilir
     };
 
+    // Siralama: shader durumu, lightmap sayfasi, malzeme. Sayfa kNone en sona gider.
     bool DrawItemLess(const DrawItem& a, const DrawItem& b) {
         if (a.lit != b.lit) return a.lit < b.lit;
+        if (a.page != b.page) return a.page < b.page;
         if (a.material != b.material) return a.material < b.material;
         return a.batch < b.batch;
     }
@@ -191,7 +197,7 @@ namespace {
         shader->Bind();
         shader->SetInt("uDiffuse", 0);
         shader->SetInt("uLightmap", 1);
-        shader->SetInt("uHasLightmap", 0);      // .ylv M1'de lightmap yok: shader sabit 0.5 * 2 = tam parlak kullanir
+        shader->SetInt("uHasLightmap", 0);      // parti basina (sayfa degisince) yeniden ayarlanir
         shader->SetInt("uLightCount", count);
         shader->SetVec4Array("uLightPos", positions, kMax);
         shader->SetVec4Array("uLightColor", colors, kMax);
@@ -227,6 +233,8 @@ void YlvRenderer::Unload() {
         if (texture != 0) glDeleteTextures(1, &texture);
     }
     m_textures.clear();
+    m_lightmapTextures.clear();
+    m_lightmapsUsable = false;
 
     if (g_glDeleteBuffers != nullptr) {
         if (m_vertexBuffer != 0) g_glDeleteBuffers(1, &m_vertexBuffer);
@@ -421,6 +429,44 @@ void YlvRenderer::BuildMaterials(const std::vector<ylv::Material>& materials, co
         + std::to_string(missing) + " eksik (ayrinti icin konsolda: ylv_materials)");
 }
 
+// Lightmap sayfalarini GL dokularina yukler. Cok dokulama yoksa ya da bicim taninmiyorsa sayfalar kullanilmaz
+// (yuzeyler tam parlak cizilir).
+void YlvRenderer::BuildLightmaps(const ylv::LightmapData& lightmaps) {
+    m_lightmapsUsable = false;
+    if (lightmaps.pageCount == 0) return;
+
+    if (glActiveTexture_ == nullptr || g_glClientActiveTexture == nullptr) {
+        Console::Log("WARNING-> YLV: cok dokulama desteklenmiyor, lightmap kullanilmayacak (yuzeyler tam parlak)");
+        return;
+    }
+
+    const size_t pageBytes = static_cast<size_t>(lightmaps.pageSize) * lightmaps.pageSize * 3;
+    if (lightmaps.pixelFormat != ylv::kLightmapRgb8 || lightmaps.pixels.size() < pageBytes * lightmaps.pageCount) {
+        Console::Log("WARNING-> YLV: lightmap bicimi taninmiyor, lightmap kullanilmayacak");
+        return;
+    }
+
+    glActiveTexture_(GL_TEXTURE0);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    for (uint32_t page = 0; page < lightmaps.pageCount; ++page) {
+        GLuint texture = 0;
+        glGenTextures(1, &texture);
+        glBindTexture(GL_TEXTURE_2D, texture);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, static_cast<GLsizei>(lightmaps.pageSize), static_cast<GLsizei>(lightmaps.pageSize), 0,
+            GL_RGB, GL_UNSIGNED_BYTE, lightmaps.pixels.data() + static_cast<size_t>(page) * pageBytes);
+
+        m_lightmapTextures.push_back(texture);
+        m_textures.insert(texture);
+    }
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    m_lightmapsUsable = true;
+}
+
 bool YlvRenderer::BuildGeometry(const ylv::LoadedMap& map, const std::vector<glm::vec2>& textureSizes) {
     // Koseler: parca-yerel konum + parca origin'i (cift duyarlikla) -> motor uzayinda mutlak konum.
     std::vector<GpuVertex> vertices(map.vertices.size());
@@ -449,6 +495,8 @@ bool YlvRenderer::BuildGeometry(const ylv::LoadedMap& map, const std::vector<glm
 
             target.uv[0] = source.uv[0];
             target.uv[1] = source.uv[1];
+            target.lightUv[0] = source.lightUv[0];
+            target.lightUv[1] = source.lightUv[1];
         }
     }
 
@@ -476,6 +524,7 @@ bool YlvRenderer::BuildGeometry(const ylv::LoadedMap& map, const std::vector<glm
     for (const ylv::Batch& batch : map.batches) {
         GpuBatch gpu;
         gpu.material = batch.material;
+        gpu.page = (m_lightmapsUsable && batch.lightmapPage < m_lightmapTextures.size()) ? batch.lightmapPage : kNoLightmapPage;
         gpu.firstIndex = batch.firstIndex;
         gpu.indexCount = batch.indexCount;
         m_batches.push_back(gpu);
@@ -542,13 +591,15 @@ bool YlvRenderer::LoadFromMemory(const std::vector<uint8_t>& data) {
 
     std::vector<glm::vec2> textureSizes;
     BuildMaterials(map.materials, map.entities, textureSizes);
+    BuildLightmaps(map.lightmaps);
 
     if (!BuildGeometry(map, textureSizes)) return Fail("harita geometrisi tutarsiz (indeks araligi)");
 
     m_loaded = true;
     Console::Log("YLV render: " + std::to_string(map.chunks.size()) + " parca, " + std::to_string(map.batches.size()) + " grup, "
         + std::to_string(map.vertices.size()) + " kose, " + std::to_string(map.indices.size() / 3) + " ucgen, "
-        + std::to_string(map.materials.size()) + " malzeme");
+        + std::to_string(map.materials.size()) + " malzeme, " + std::to_string(m_lightmapTextures.size()) + " lightmap sayfasi"
+        + (m_lightmapsUsable ? "" : " (lightmap kullanilmiyor: yuzeyler tam parlak)"));
     return true;
 }
 
@@ -559,28 +610,57 @@ void YlvRenderer::BeginArrays() const {
     g_glBindBuffer(GL_ARRAY_BUFFER, m_vertexBuffer);
     g_glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, m_indexBuffer);
 
+    // Tampon bagliyken pointer parametresi tampon icindeki bayt kaymasidir.
+    auto offsetOf = [](size_t offset) { return reinterpret_cast<const void*>(static_cast<uintptr_t>(offset)); };
+
     if (g_glClientActiveTexture != nullptr) g_glClientActiveTexture(GL_TEXTURE0);
     glEnableClientState(GL_VERTEX_ARRAY);
     glEnableClientState(GL_NORMAL_ARRAY);
     glEnableClientState(GL_TEXTURE_COORD_ARRAY);
+    glVertexPointer(3, GL_FLOAT, sizeof(GpuVertex), offsetOf(offsetof(GpuVertex, position)));
+    glNormalPointer(GL_BYTE, sizeof(GpuVertex), offsetOf(offsetof(GpuVertex, normal)));
+    glTexCoordPointer(2, GL_FLOAT, sizeof(GpuVertex), offsetOf(offsetof(GpuVertex, uv)));
 
-    // Tampon bagliyken pointer parametresi tampon icindeki bayt kaymasidir.
-    glVertexPointer(3, GL_FLOAT, sizeof(GpuVertex), reinterpret_cast<const void*>(static_cast<uintptr_t>(offsetof(GpuVertex, position))));
-    glNormalPointer(GL_BYTE, sizeof(GpuVertex), reinterpret_cast<const void*>(static_cast<uintptr_t>(offsetof(GpuVertex, normal))));
-    glTexCoordPointer(2, GL_FLOAT, sizeof(GpuVertex), reinterpret_cast<const void*>(static_cast<uintptr_t>(offsetof(GpuVertex, uv))));
+    // Ikinci doku birimi: lightmap koordinatlari ve dokuyla x2 carpma (BSP yoluyla ayni birlestirme ayari).
+    if (m_lightmapsUsable) {
+        g_glClientActiveTexture(GL_TEXTURE1);
+        glEnableClientState(GL_TEXTURE_COORD_ARRAY);
+        glTexCoordPointer(2, GL_FLOAT, sizeof(GpuVertex), offsetOf(offsetof(GpuVertex, lightUv)));
+        g_glClientActiveTexture(GL_TEXTURE0);
 
-    // Lightmap birimi kapali; ana birim dokuyla carpar.
-    if (glActiveTexture_) {
+        glActiveTexture_(GL_TEXTURE1);
+        glDisable(GL_TEXTURE_2D);       // sayfa secilince acilir
+        glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_COMBINE);
+        glTexEnvi(GL_TEXTURE_ENV, GL_COMBINE_RGB, GL_MODULATE);
+        glTexEnvi(GL_TEXTURE_ENV, GL_SOURCE0_RGB, GL_PREVIOUS);
+        glTexEnvi(GL_TEXTURE_ENV, GL_SOURCE1_RGB, GL_TEXTURE);
+        glTexEnvf(GL_TEXTURE_ENV, GL_RGB_SCALE, kLightmapOverbright);
+        glActiveTexture_(GL_TEXTURE0);
+    }
+    else if (glActiveTexture_) {
         glActiveTexture_(GL_TEXTURE1);
         glDisable(GL_TEXTURE_2D);
         glActiveTexture_(GL_TEXTURE0);
     }
+
     glEnable(GL_TEXTURE_2D);
     glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
     glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
 }
 
 void YlvRenderer::EndArrays() const {
+    if (m_lightmapsUsable) {
+        g_glClientActiveTexture(GL_TEXTURE1);
+        glDisableClientState(GL_TEXTURE_COORD_ARRAY);
+        g_glClientActiveTexture(GL_TEXTURE0);
+
+        glActiveTexture_(GL_TEXTURE1);
+        glBindTexture(GL_TEXTURE_2D, 0);
+        glDisable(GL_TEXTURE_2D);
+        glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+        glActiveTexture_(GL_TEXTURE0);
+    }
+
     glDisableClientState(GL_TEXTURE_COORD_ARRAY);
     glDisableClientState(GL_NORMAL_ARRAY);
     glDisableClientState(GL_VERTEX_ARRAY);
@@ -627,6 +707,7 @@ void YlvRenderer::DrawModel(const GpuModel& model, const Frustum* frustum, const
 
             DrawItem item;
             item.material = batch.material;
+            item.page = batch.page;
             item.batch = static_cast<uint32_t>(batchIndex);
             item.lit = lit;
 
@@ -655,6 +736,21 @@ void YlvRenderer::DrawModel(const GpuModel& model, const Frustum* frustum, const
         }
         };
 
+    // Ikinci doku birimine lightmap sayfasini baglar (kNone: birimi kapatir). Etkin birim hep 0'a doner.
+    auto selectPage = [&](uint32_t page) {
+        if (!m_lightmapsUsable) return;
+        glActiveTexture_(GL_TEXTURE1);
+        if (page == kNoLightmapPage) {
+            glDisable(GL_TEXTURE_2D);
+        }
+        else {
+            glEnable(GL_TEXTURE_2D);
+            glBindTexture(GL_TEXTURE_2D, m_lightmapTextures[page]);
+            ++stats.textureBinds;
+        }
+        glActiveTexture_(GL_TEXTURE0);
+        };
+
     auto drawBatch = [&](const DrawItem& item) {
         const GpuBatch& batch = m_batches[item.batch];
         glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(batch.indexCount), GL_UNSIGNED_INT,
@@ -663,7 +759,7 @@ void YlvRenderer::DrawModel(const GpuModel& model, const Frustum* frustum, const
         stats.triangles += static_cast<int>(batch.indexCount / 3);
         };
 
-    // Opak ve maskeli gruplar: malzemeye gore siralidir, doku yalnizca malzeme degisince baglanir.
+    // Opak ve maskeli gruplar: (shader, sayfa, malzeme) sirali; doku ve sayfa yalnizca degisince baglanir.
     auto drawList = [&](const std::vector<DrawItem>& items, bool alphaTest) {
         if (items.empty()) return;
 
@@ -675,16 +771,29 @@ void YlvRenderer::DrawModel(const GpuModel& model, const Frustum* frustum, const
         }
 
         bool shaderOn = false;
+        bool havePage = false;
+        uint32_t currentPage = kNoLightmapPage;
         bool haveMaterial = false;
         uint32_t currentMaterial = 0;
 
         for (const DrawItem& item : items) {
+            bool pageChanged = !havePage || item.page != currentPage;
+
             if (item.lit != shaderOn) {
                 if (item.lit) lights.shader->Bind();
                 else ShaderProgram::Unbind();
                 shaderOn = item.lit;
                 ++stats.shaderSwitches;
+                pageChanged = true;                 // shader yeniden baglandi: lightmap uniform'u tekrar yazilmali
             }
+
+            if (pageChanged) {
+                selectPage(item.page);
+                currentPage = item.page;
+                havePage = true;
+                if (shaderOn) lights.shader->SetInt("uHasLightmap", (item.page != kNoLightmapPage) ? 1 : 0);
+            }
+
             if (!haveMaterial || item.material != currentMaterial) {
                 bindMaterial(item.material);
                 currentMaterial = item.material;
@@ -703,7 +812,7 @@ void YlvRenderer::DrawModel(const GpuModel& model, const Frustum* frustum, const
     drawList(opaque, false);
     drawList(masked, true);
 
-    // Sivilar opak geometriden sonra, water shader'i ile. Shader yoksa duz (kaymasiz) cizilir.
+    // Sivilar opak geometriden sonra, water shader'i ile; lightmap almazlar. Shader yoksa duz (kaymasiz) cizilir.
     if (!liquids.empty()) {
         static bool waterTried = false;
         if (!waterTried) {
@@ -713,6 +822,7 @@ void YlvRenderer::DrawModel(const GpuModel& model, const Frustum* frustum, const
         ShaderProgram* water = ShaderLibrary::Get("water");
         const float time = static_cast<float>(SDL_GetTicks()) * 0.001f;
 
+        selectPage(kNoLightmapPage);
         glDisable(GL_ALPHA_TEST);
         if (water != nullptr) {
             water->Bind();
@@ -813,7 +923,8 @@ void YlvRenderer::DumpMaterials() const {
         return;
     }
 
-    Console::Log("YLV malzemeler (" + std::to_string(m_materials.size()) + "):");
+    Console::Log("YLV malzemeler (" + std::to_string(m_materials.size()) + "), lightmap sayfasi: " + std::to_string(m_lightmapTextures.size())
+        + (m_lightmapsUsable ? "" : " (kullanilmiyor)") + ":");
     for (size_t i = 0; i < m_materials.size(); ++i) {
         const GpuMaterial& material = m_materials[i];
 
