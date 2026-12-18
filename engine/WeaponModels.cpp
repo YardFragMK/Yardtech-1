@@ -1,3 +1,25 @@
+/*
+Copyright (c) 2026 Melih Karabıyık
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+*/
+
 #include "WeaponModels.h"
 #include "netentity.h"
 #include "console/Console.h"
@@ -21,7 +43,7 @@ namespace {
     };
 
     const ModelDef kModels[] = {
-        //  sinif                  yol                                 olcek  yaw  tumble  spinY
+        // sinif                  yol                          olcek  yaw    tumble  spinY
         { ENT_CLASS_ROCKET,    "models/weapons/rocket.glb",    12.0f, 90.0f,   0.0f, false },   // roket: ucus yonune bakar
         { ENT_CLASS_GRENADE,   "models/weapons/grenade.glb",   10.0f,  0.0f, 540.0f, false },   // el bombasi: hizli takla
         { ENT_CLASS_FOG_BOMB,  "models/weapons/fogbomb.glb",   10.0f,  0.0f, 360.0f, false },
